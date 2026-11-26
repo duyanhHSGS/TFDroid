@@ -1,0 +1,114 @@
+# Gradle / Kotlin caches
+.gradle/
+.kotlin/
+.kotlinc/
+.konan/
+
+# Build / packaging
+build/
+dist/
+*.apk
+*.aab
+*.ap_
+*.egg-info/
+.eggs/
+*.build/
+*.dist/
+
+# Compiled binaries
+*.class
+*.dex
+*.jar
+*.aar
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+*.bin
+
+# Required Gradle bootstrap exception
+!/gradle/wrapper/gradle-wrapper.jar
+
+# Android SDK / NDK / CMake
+local.properties
+.cxx/
+.externalNativeBuild/
+captures/
+.navigation/
+
+# Python development utilities (host-side only)
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+.venv-linux/
+.venv-windows/
+venv/
+env/
+ENV/
+
+# Test / lint / type-check caches
+.pytest_cache/
+.mypy_cache/
+.pyright/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDEs
+.vscode/
+.idea/
+*.code-workspace
+*.iml
+*.ipr
+*.iws
+
+# Operating-system files
+.DS_Store
+Thumbs.db
+[Dd]esktop.ini
+
+# Logs / temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+~$*
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Android signing credentials
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+/key
+
+# Local runtime artifacts
+.index-cache/
+*.pid
+*.sock
+
+# Private OAuth / tunnel configuration and state
+/config.yaml
+/config.local.yaml
+/oauth-state/
+
+# Private architecture notes
+git-plz-ignore/
