@@ -5,7 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import chad.tfdroid.ui.Appearance
 import androidx.lifecycle.ViewModelProvider
 import chad.tfdroid.ui.ServerApp
@@ -17,8 +17,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val model = ViewModelProvider(this)[ServerModel::class.java]
         setContent {
-            TFDroidTheme(model.appearance, model.fontSize) {
-                SideEffect {
+            TFDroidTheme(model.palette, model.appearance, model.uiScale) {
+                LaunchedEffect(model.appearance) {
                     val style = if (model.appearance == Appearance.Dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                         else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)

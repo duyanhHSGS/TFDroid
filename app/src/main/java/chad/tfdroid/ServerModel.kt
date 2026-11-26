@@ -9,7 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import chad.tfdroid.ui.Appearance
-import chad.tfdroid.ui.FontSize
+import chad.tfdroid.ui.ThemePalette
+import chad.tfdroid.ui.UiScale
 import java.security.SecureRandom
 
 enum class Forwarding(val label: String, val urlLabel: String, val credentialLabel: String?) {
@@ -35,7 +36,7 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         private set
     var forwarding by mutableStateOf(readEnum("forwarding", Forwarding.Local))
         private set
-    var port by mutableStateOf(prefs.getString("port", "8930") ?: "8930")
+    var port by mutableStateOf(prefs.getString("port", "6767") ?: "6767")
         private set
     var logLevel by mutableStateOf(readEnum("level", LogLevel.Info))
         private set
@@ -45,7 +46,11 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         private set
     var appearance by mutableStateOf(readEnum("appearance", Appearance.Dark))
         private set
-    var fontSize by mutableStateOf(readEnum("fontSize", FontSize.Standard))
+    var palette by mutableStateOf(readEnum("palette", ThemePalette.Lagoon))
+        private set
+    var uiScale by mutableStateOf(UiScale.normalize(prefs.getInt(
+        "uiScale", if (prefs.getString("fontSize", null) == "Large") 110 else UiScale.DEFAULT,
+    )))
         private set
     var providers by mutableStateOf(Forwarding.entries.associateWith {
         ProviderConfig()
@@ -90,7 +95,23 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         if (!busy && value.length <= 2048) providers = providers + (forwarding to providers.getValue(forwarding).copy(credential = value))
     }
     fun changeAppearance(value: Appearance) { appearance = value; prefs.edit().putString("appearance", value.name).apply() }
-    fun changeFont(value: FontSize) { fontSize = value; prefs.edit().putString("fontSize", value.name).apply() }
+    fun changePalette(value: ThemePalette) {
+        palette = value
+        prefs.edit().putString("palette", value.name).apply()
+    }
+    fun changeScale(value: Int) {
+        val normalized = UiScale.normalize(value)
+        if (uiScale == normalized) return
+        uiScale = normalized
+        prefs.edit().putInt("uiScale", normalized).remove("fontSize").apply()
+    }
+    fun resetAppearance() {
+        palette = ThemePalette.Lagoon
+        appearance = Appearance.Dark
+        uiScale = UiScale.DEFAULT
+        prefs.edit().putString("palette", palette.name).putString("appearance", appearance.name)
+            .putInt("uiScale", uiScale).remove("fontSize").apply()
+    }
     fun clearLogs() { logs = emptyList() }
     private fun log(level: LogLevel, message: String) {
         if (level.ordinal >= logLevel.ordinal) logs = (logs + "[${level.name.uppercase()}] $message").takeLast(200)

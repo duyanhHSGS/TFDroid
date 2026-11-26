@@ -1,6 +1,9 @@
 package chad.tfdroid.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -35,7 +39,7 @@ fun ServerApp(model: ServerModel) {
     val d = UiDimensions
     Surface(color = colors.background, modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val wide = maxWidth >= d.wide
+            val wide = maxWidth > maxHeight || maxWidth >= d.wide
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = d.padding, vertical = d.spacing),
@@ -45,18 +49,29 @@ fun ServerApp(model: ServerModel) {
                     Icon(Icons.Default.Home, null, tint = colors.primary, modifier = Modifier.size(d.icon))
                     Text("TFDroid", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
                     IconButton(onClick = { tabName = Tab.Settings.name }) {
-                        Icon(Icons.Default.Settings, "Appearance settings")
+                        Icon(Icons.Default.Settings, "Appearance settings", modifier = Modifier.size(d.navIcon))
                     }
                 }
                 Row(Modifier.weight(1f)) {
                     if (wide) {
-                        NavigationRail(containerColor = colors.surface, modifier = Modifier.fillMaxHeight(), windowInsets = WindowInsets(0, 0, 0, 0)) {
-                            Tab.entries.forEach { item ->
-                                NavigationRailItem(
-                                    selected = item == tab, onClick = { tabName = item.name },
-                                    icon = { Icon(item.icon, null) },
-                                    label = { Text(item.title, style = MaterialTheme.typography.labelMedium) },
-                                )
+                        Surface(color = colors.surface, modifier = Modifier.width(d.navWidth).fillMaxHeight()) {
+                            Column(
+                                Modifier.verticalScroll(rememberScrollState()).padding(d.compact),
+                                verticalArrangement = Arrangement.spacedBy(d.compact),
+                            ) {
+                                Tab.entries.forEach { item ->
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = d.navItem)
+                                            .background(if (item == tab) colors.primaryContainer else colors.surface, MaterialTheme.shapes.medium)
+                                            .selectable(item == tab, role = Role.Tab, onClick = { tabName = item.name })
+                                            .padding(d.compact),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(d.compact),
+                                    ) {
+                                        Icon(item.icon, null, tint = if (item == tab) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(d.navIcon))
+                                        Text(item.title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                    }
+                                }
                             }
                         }
                     }
@@ -78,13 +93,25 @@ fun ServerApp(model: ServerModel) {
                     }
                 }
                 if (!wide) {
-                    NavigationBar(containerColor = colors.surface, windowInsets = WindowInsets(0, 0, 0, 0)) {
-                        Tab.entries.forEach { item ->
-                            NavigationBarItem(
-                                selected = item == tab, onClick = { tabName = item.name },
-                                icon = { Icon(item.icon, null) },
-                                label = { Text(item.title, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
-                            )
+                    Surface(color = colors.surface) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = d.compact)) {
+                            Tab.entries.forEach { item ->
+                                Column(
+                                    Modifier.weight(1f).heightIn(min = d.navItem)
+                                        .selectable(item == tab, role = Role.Tab, onClick = { tabName = item.name }),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(d.compact),
+                                ) {
+                                    Box(
+                                        Modifier.background(if (item == tab) colors.primaryContainer else colors.surface, MaterialTheme.shapes.large)
+                                            .padding(horizontal = d.spacing, vertical = d.compact),
+                                    ) {
+                                        Icon(item.icon, null, tint = if (item == tab) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(d.navIcon))
+                                    }
+                                    Text(item.title, style = MaterialTheme.typography.labelMedium, maxLines = 2,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                }
+                            }
                         }
                     }
                 }
@@ -281,14 +308,94 @@ private fun LogsScreen(model: ServerModel) {
 }
 
 @Composable
+private fun PaletteCard(palette: ThemePalette, model: ServerModel, modifier: Modifier = Modifier) {
+    val d = UiDimensions
+    val colors = MaterialTheme.colorScheme
+    val c = palette.colors(model.appearance)
+    val selected = model.palette == palette
+    OutlinedCard(
+        onClick = { model.changePalette(palette) },
+        modifier = modifier,
+        border = androidx.compose.foundation.BorderStroke(
+            if (selected) d.selectedBorder else d.border,
+            if (selected) colors.primary else colors.outlineVariant,
+        ),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = if (selected) colors.primaryContainer else colors.surfaceVariant,
+        ),
+    ) {
+        Column(Modifier.padding(d.spacing), verticalArrangement = Arrangement.spacedBy(d.compact)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(palette.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (selected) Icon(Icons.Default.Check, "Selected", tint = colors.primary)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.compact)) {
+                listOf(c.accent, c.secondary, c.background, c.raised).forEach { color ->
+                    Box(Modifier.weight(1f).height(d.swatch).background(color, MaterialTheme.shapes.small))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsScreen(model: ServerModel) {
+    val d = UiDimensions
     Text("Settings", style = MaterialTheme.typography.headlineSmall)
+    Panel("UI size", Icons.Default.Settings) {
+        Text("${model.uiScale}%", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+        CompositionLocalProvider(LocalDensity provides LocalSystemDensity.current) {
+            Slider(
+                value = model.uiScale.toFloat(),
+                onValueChange = { model.changeScale(it.roundToInt()) },
+                valueRange = UiScale.MIN.toFloat()..UiScale.MAX.toFloat(),
+                steps = UiScale.SLIDER_STEPS,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${UiScale.MIN}%", style = MaterialTheme.typography.labelMedium)
+            Text("${UiScale.MAX}%", style = MaterialTheme.typography.labelMedium)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.compact)) {
+            OutlinedButton(
+                onClick = { model.changeScale(model.uiScale - UiScale.STEP) },
+                enabled = model.uiScale > UiScale.MIN,
+                modifier = Modifier.weight(1f).heightIn(min = d.touch),
+                contentPadding = PaddingValues(d.compact),
+            ) { Text("−") }
+            OutlinedButton(
+                onClick = { model.changeScale(UiScale.DEFAULT) },
+                modifier = Modifier.weight(2f).heightIn(min = d.touch),
+                contentPadding = PaddingValues(d.compact),
+            ) { Text("Reset size") }
+            OutlinedButton(
+                onClick = { model.changeScale(model.uiScale + UiScale.STEP) },
+                enabled = model.uiScale < UiScale.MAX,
+                modifier = Modifier.weight(1f).heightIn(min = d.touch),
+                contentPadding = PaddingValues(d.compact),
+            ) { Text("+") }
+        }
+        Note("Adjusts text, icons, controls and spacing.")
+    }
     Panel("Appearance", Icons.Default.Settings) {
-        Text("Lagoon theme", style = MaterialTheme.typography.titleMedium)
+        Text("Color theme", style = MaterialTheme.typography.titleMedium)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth >= d.paletteGridWidth) 2 else 1
+            Column(verticalArrangement = Arrangement.spacedBy(d.spacing)) {
+                ThemePalette.entries.chunked(columns).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                        pair.forEach { PaletteCard(it, model, Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+        Text("Brightness", style = MaterialTheme.typography.titleMedium)
         Choices(Appearance.entries, model.appearance, label = { it.label }, choose = model::changeAppearance)
-        Text("Text size", style = MaterialTheme.typography.titleMedium)
-        Choices(FontSize.entries, model.fontSize, label = { it.label }, choose = model::changeFont)
-        Note("Android system font scaling is respected.")
+        OutlinedButton(
+            onClick = model::resetAppearance,
+            modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
+        ) { Text("Restore default appearance") }
     }
     Panel("About", Icons.Default.Info) {
         Text("TFDroid · v0.1.0-dev", style = MaterialTheme.typography.bodyLarge)
