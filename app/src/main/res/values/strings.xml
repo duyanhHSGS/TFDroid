@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TFDroid</string>
-    <string name="server_status">MCP never spawned.</string>
-    <string name="foundation_message">No MCP. No tunnel. No Device Owner integration. Pure Kotlin potential.</string>
 </resources>

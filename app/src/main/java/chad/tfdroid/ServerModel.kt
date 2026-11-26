@@ -1,0 +1,129 @@
+package chad.tfdroid
+
+import android.app.Application
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import chad.tfdroid.ui.Appearance
+import chad.tfdroid.ui.FontSize
+import java.security.SecureRandom
+
+enum class Forwarding(val label: String, val urlLabel: String, val credentialLabel: String?) {
+    Local("Local only", "", null),
+    Ngrok("ngrok", "ngrok URL", "ngrok authtoken"),
+    Cloudflare("Cloudflare Tunnel", "Public hostname", "Tunnel token"),
+    OpenAI("OpenAI Secure Tunnel", "Public URL", "Tunnel credential"),
+    Custom("Custom", "Custom public URL", null)
+}
+enum class LogLevel(val label: String) { Debug("Debug"), Info("Info"), Warning("Warning"), Error("Error") }
+enum class ServerStatus(val label: String) { Stopped("Stopped"), Starting("Starting"), Running("Running"), Stopping("Stopping"), Error("Error") }
+data class ProviderConfig(val url: String = "", val credential: String = "")
+
+class ServerModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = application.getSharedPreferences("settings", 0)
+    private val handler = Handler(Looper.getMainLooper())
+    private var server: LocalServer? = null
+    private var disposed = false
+
+    var status by mutableStateOf(ServerStatus.Stopped)
+        private set
+    var failure by mutableStateOf<String?>(null)
+        private set
+    var forwarding by mutableStateOf(readEnum("forwarding", Forwarding.Local))
+        private set
+    var port by mutableStateOf(prefs.getString("port", "8930") ?: "8930")
+        private set
+    var logLevel by mutableStateOf(readEnum("level", LogLevel.Info))
+        private set
+    var oauth by mutableStateOf(prefs.getBoolean("oauth", false))
+        private set
+    var bearer by mutableStateOf("")
+        private set
+    var appearance by mutableStateOf(readEnum("appearance", Appearance.Dark))
+        private set
+    var fontSize by mutableStateOf(readEnum("fontSize", FontSize.Standard))
+        private set
+    var providers by mutableStateOf(Forwarding.entries.associateWith {
+        ProviderConfig()
+    })
+        private set
+    var logs by mutableStateOf(listOf("[INFO] Configuration loaded."))
+        private set
+
+    private inline fun <reified T : Enum<T>> readEnum(key: String, fallback: T): T =
+        enumValues<T>().firstOrNull { it.name == prefs.getString(key, null) } ?: fallback
+
+    val busy: Boolean get() = status in setOf(ServerStatus.Starting, ServerStatus.Running, ServerStatus.Stopping)
+    val portNumber: Int? get() = port.toIntOrNull()?.takeIf { it in 1024..65535 }
+    val endpoint: String? get() = portNumber?.let { "http://127.0.0.1:$it/health" }
+    val blockedReason: String? get() = when {
+        portNumber == null -> "Enter a port from 1024 to 65535."
+        forwarding != Forwarding.Local -> "${forwarding.label} forwarding is unavailable."
+        oauth -> "OAuth unavailable. Disable OAuth to start the local server."
+        else -> null
+    }
+    val arguments: String get() = "--host 127.0.0.1\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--oauth ${if (oauth) "on" else "off"}\n--log-level ${logLevel.name.lowercase()}"
+
+    fun changeForwarding(value: Forwarding) { if (!busy) { forwarding = value; prefs.edit().putString("forwarding", value.name).apply() } }
+    fun changePort(value: String) { if (!busy && value.length <= 5 && value.all(Char::isDigit)) { port = value; if (status == ServerStatus.Error) { status = ServerStatus.Stopped; failure = null }; prefs.edit().putString("port", value).apply() } }
+    fun changeLevel(value: LogLevel) { if (!busy) { logLevel = value; prefs.edit().putString("level", value.name).apply() } }
+    fun changeOAuth(value: Boolean) { if (!busy) { oauth = value; prefs.edit().putBoolean("oauth", value).apply() } }
+    fun changeBearer(value: String) { if (!busy && value.length <= 256) bearer = value }
+    fun generateBearer() {
+        if (!busy) {
+            val bytes = ByteArray(64)
+            SecureRandom().nextBytes(bytes)
+            bearer = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        }
+    }
+    fun changeProviderUrl(value: String) {
+        if (!busy && value.length <= 512) {
+            providers = providers + (forwarding to providers.getValue(forwarding).copy(url = value))
+            // URLs may contain secrets; retain only in memory.
+        }
+    }
+    fun changeCredential(value: String) {
+        if (!busy && value.length <= 2048) providers = providers + (forwarding to providers.getValue(forwarding).copy(credential = value))
+    }
+    fun changeAppearance(value: Appearance) { appearance = value; prefs.edit().putString("appearance", value.name).apply() }
+    fun changeFont(value: FontSize) { fontSize = value; prefs.edit().putString("fontSize", value.name).apply() }
+    fun clearLogs() { logs = emptyList() }
+    private fun log(level: LogLevel, message: String) {
+        if (level.ordinal >= logLevel.ordinal) logs = (logs + "[${level.name.uppercase()}] $message").takeLast(200)
+    }
+    private fun post(action: () -> Unit) { handler.post { if (!disposed) action() } }
+
+    fun start() {
+        if (busy) return
+        val number = portNumber ?: return
+        if (blockedReason != null) return
+        failure = null
+        status = ServerStatus.Starting
+        log(LogLevel.Info, "Starting local HTTP server.")
+        server = LocalServer(
+            number,
+            onReady = { post { status = ServerStatus.Running; log(LogLevel.Info, "Listening on 127.0.0.1:$number.") } },
+            onRequest = { message -> post { log(LogLevel.Debug, message) } },
+            onClosed = { error -> post {
+                server = null
+                failure = error
+                status = if (error == null) ServerStatus.Stopped else ServerStatus.Error
+                log(if (error == null) LogLevel.Info else LogLevel.Error, error ?: "Server stopped.")
+            } },
+        ).also { it.start() }
+    }
+    fun stop() {
+        if (status != ServerStatus.Running) return
+        status = ServerStatus.Stopping
+        server?.stop()
+    }
+    override fun onCleared() {
+        disposed = true
+        server?.stop()
+        super.onCleared()
+    }
+}
