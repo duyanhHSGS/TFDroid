@@ -240,12 +240,14 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         HorizontalDivider()
         Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
         Text("OAuth: ${if (model.oauth) "Enabled" else "Disabled"}", style = MaterialTheme.typography.bodyLarge)
-        Note("HTTP health endpoint. MCP unavailable.")
+        Note("MCP over Streamable HTTP")
+        model.healthEndpoint?.let { Note("Health: $it") }
         OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Edit configuration") }
     }
     if (model.developerMode) Panel("Runtime diagnostics", R.drawable.ic_chart) {
         Text("HTTP 200: ${model.successfulRequests}")
-        Text("HTTP 404: ${model.requests - model.successfulRequests}")
+        Text("HTTP 404: ${model.notFoundRequests}")
+        Text("Other responses: ${model.requests - model.successfulRequests - model.notFoundRequests}")
         Text("Listener: ${if (running) "127.0.0.1:${model.port}" else "Inactive"}")
         Text("Android API: ${android.os.Build.VERSION.SDK_INT}")
         Text("Process ID: ${android.os.Process.myPid()}")
@@ -556,6 +558,6 @@ private fun SettingsScreen(model: ServerModel) {
     }
     Panel("About", R.drawable.ic_server) {
         Text("TFDroid · v0.1.0-dev", style = MaterialTheme.typography.bodyLarge)
-        Note("Local HTTP server")
+        Note("Local MCP server")
     }
 }

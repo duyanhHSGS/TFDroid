@@ -1,93 +1,89 @@
 package chad.tfdroid
 
-import java.io.BufferedInputStream
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.SocketTimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
+import android.content.Context
+import android.os.SystemClock
+import io.ktor.http.ContentType
+import io.ktor.server.application.createApplicationPlugin
+import io.ktor.server.application.hooks.ResponseSent
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
+import io.modelcontextprotocol.kotlin.sdk.server.mcpStreamableHttp
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
-/** Serves HTTP health requests on the loopback interface. */
+/** Owns the loopback HTTP listener and its lifetime. */
 internal class LocalServer(
+    private val context: Context,
     private val port: Int,
     private val onReady: () -> Unit,
     private val onRequest: (Int) -> Unit,
     private val onClosed: (String?) -> Unit,
 ) {
-    private val stopping = AtomicBoolean(false)
-    @Volatile private var listener: ServerSocket? = null
-    @Volatile private var client: Socket? = null
+    private val stopSignal = CountDownLatch(1)
+    private val completed = AtomicLong(0)
+    private val started = AtomicLong(0)
 
     fun start() {
-        Thread(::serve, "tfdroid-health").start()
+        Thread(::serve, "tfdroid-mcp").start()
     }
 
     fun stop() {
-        stopping.set(true)
-        runCatching { listener?.close() }
-        runCatching { client?.close() }
+        stopSignal.countDown()
     }
 
     private fun serve() {
         var failure: String? = null
         try {
-            ServerSocket().use { server ->
-                listener = server
-                server.reuseAddress = true
-                server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
-                server.soTimeout = 500
-                if (!stopping.get()) onReady()
-                while (!stopping.get()) {
-                    val socket = try { server.accept() } catch (_: SocketTimeoutException) { continue }
-                    client = socket
-                    try {
-                        socket.use {
-                            if (!stopping.get()) respond(it)
+            val engine = embeddedServer(CIO, host = "127.0.0.1", port = port) {
+                install(createApplicationPlugin("ResponseMetrics") {
+                    on(ResponseSent) { call ->
+                        val code = call.response.status()?.value ?: 200
+                        completed.incrementAndGet()
+                        onRequest(code)
+                    }
+                })
+                routing {
+                    get("/health") {
+                        call.respondText("""{"status":"ok","mode":"local-test"}""", ContentType.Application.Json)
+                    }
+                }
+                mcpStreamableHttp(path = "/mcp") {
+                    createDeviceMcpServer(context) {
+                        buildJsonObject {
+                            put("status", if (stopSignal.count == 0L) "stopping" else "running")
+                            put("uptime_seconds", (SystemClock.elapsedRealtime() - started.get()).coerceAtLeast(0) / 1000)
+                            put("completed_requests", completed.get())
+                            put("host", "127.0.0.1")
+                            put("port", port)
                         }
-                    } catch (_: java.io.IOException) {
-                        // A failed client must not terminate the server.
-                    } finally {
-                        client = null
                     }
                 }
             }
-        } catch (e: Exception) {
-            if (!stopping.get()) failure = if (e is java.net.BindException) {
-                "Port is unavailable. Choose a different port."
-            } else {
-                "Local server failed (${e.javaClass.simpleName})."
+            try {
+                engine.start(wait = false)
+                started.set(SystemClock.elapsedRealtime())
+                onReady()
+                stopSignal.await()
+            } finally {
+                engine.stop(500, 2000)
+            }
+        } catch (e: Throwable) {
+            if (stopSignal.count != 0L) {
+                failure = if (generateSequence(e) { it.cause }.any { it is java.net.BindException }) {
+                    "Port is unavailable. Choose a different port."
+                } else {
+                    android.util.Log.e("TFDroid", "MCP listener failed", e)
+                    "Local server failed (${e.javaClass.simpleName})."
+                }
             }
         } finally {
-            listener = null
             onClosed(failure)
         }
-    }
-
-    private fun respond(socket: Socket) {
-        socket.soTimeout = 1200
-        val input = BufferedInputStream(socket.getInputStream())
-        // Bounded HTTP request line and headers; no request bodies or persistent connections.
-        val header = StringBuilder()
-        val deadline = System.nanoTime() + 1_500_000_000L
-        while (header.length < 4096 && System.nanoTime() < deadline) {
-            val byte = input.read()
-            if (byte == -1) return
-            header.append(byte.toChar())
-            if (header.endsWith("\r\n\r\n")) break
-        }
-        if (!header.endsWith("\r\n\r\n")) return
-        val first = header.toString().substringBefore("\r\n").split(' ')
-        val isHealth = first.size == 3 && first[0] == "GET" && first[1] == "/health"
-        val status = if (isHealth) "200 OK" else "404 Not Found"
-        val body = if (isHealth) """{"status":"ok","mode":"local-test"}""" else """{"error":"not_found"}"""
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val response = "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
-        socket.getOutputStream().apply {
-            write(response.toByteArray(Charsets.US_ASCII))
-            write(bytes)
-            flush()
-        }
-        onRequest(if (isHealth) 200 else 404)
     }
 }

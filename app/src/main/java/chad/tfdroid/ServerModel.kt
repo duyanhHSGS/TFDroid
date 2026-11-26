@@ -70,6 +70,8 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         private set
     var requests by mutableStateOf(0L)
         private set
+    var notFoundRequests by mutableStateOf(0L)
+        private set
     var successfulRequests by mutableStateOf(0L)
         private set
     var logs by mutableStateOf(listOf(LogEntry(System.currentTimeMillis(), LogLevel.Info, "Configuration loaded.")))
@@ -80,7 +82,8 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
 
     val busy: Boolean get() = status in setOf(ServerStatus.Starting, ServerStatus.Running, ServerStatus.Stopping)
     val portNumber: Int? get() = port.toIntOrNull()?.takeIf { it in 1024..65535 }
-    val endpoint: String? get() = portNumber?.let { "http://127.0.0.1:$it/health" }
+    val endpoint: String? get() = portNumber?.let { "http://127.0.0.1:$it/mcp" }
+    val healthEndpoint: String? get() = portNumber?.let { "http://127.0.0.1:$it/health" }
     val blockedReason: String? get() = when {
         portNumber == null -> "Enter a port from 1024 to 65535."
         forwarding != Forwarding.Local -> "${forwarding.label} forwarding is unavailable."
@@ -146,16 +149,18 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         status = ServerStatus.Starting
         requests = 0
         successfulRequests = 0
+        notFoundRequests = 0
         startedAt = null
-        log(LogLevel.Info, "Starting local HTTP server.")
+        log(LogLevel.Info, "Starting local MCP server.")
         server = LocalServer(
+            getApplication<Application>(),
             number,
             onReady = { post { startedAt = SystemClock.elapsedRealtime(); status = ServerStatus.Running; log(LogLevel.Info, "Listening on 127.0.0.1:$number.") } },
             onRequest = { code -> post {
                 requests++
                 if (code == 200) successfulRequests++
-                log(if (code == 200) LogLevel.Debug else LogLevel.Warning,
-                    if (code == 200) "Health request: 200" else "Unknown endpoint: 404")
+                if (code == 404) notFoundRequests++
+                log(if (code >= 400) LogLevel.Warning else LogLevel.Debug, "HTTP response: $code")
             } },
             onClosed = { error -> post {
                 server = null
