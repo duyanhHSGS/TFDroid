@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class LocalServer(
     private val port: Int,
     private val onReady: () -> Unit,
-    private val onRequest: (String) -> Unit,
+    private val onRequest: (Int) -> Unit,
     private val onClosed: (String?) -> Unit,
 ) {
     private val stopping = AtomicBoolean(false)
@@ -88,6 +88,6 @@ internal class LocalServer(
             write(bytes)
             flush()
         }
-        onRequest(if (isHealth) "Health request: 200" else "Unknown endpoint: 404")
+        onRequest(if (isHealth) 200 else 404)
     }
 }

@@ -3,6 +3,7 @@ package chad.tfdroid
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,13 @@ enum class Forwarding(val label: String, val urlLabel: String, val credentialLab
 }
 enum class LogLevel(val label: String) { Debug("Debug"), Info("Info"), Warning("Warning"), Error("Error") }
 enum class ServerStatus(val label: String) { Stopped("Stopped"), Starting("Starting"), Running("Running"), Stopping("Stopping"), Error("Error") }
+data class LogEntry(val time: Long, val level: LogLevel, val message: String) {
+    fun formatted(): String {
+        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(time))
+        return "$stamp [${level.name.uppercase()}] $message"
+    }
+}
+
 data class ProviderConfig(val url: String = "", val credential: String = "")
 
 class ServerModel(application: Application) : AndroidViewModel(application) {
@@ -56,7 +64,15 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         ProviderConfig()
     })
         private set
-    var logs by mutableStateOf(listOf("[INFO] Configuration loaded."))
+    var developerMode by mutableStateOf(prefs.getBoolean("developerMode", false))
+        private set
+    var startedAt by mutableStateOf<Long?>(null)
+        private set
+    var requests by mutableStateOf(0L)
+        private set
+    var successfulRequests by mutableStateOf(0L)
+        private set
+    var logs by mutableStateOf(listOf(LogEntry(System.currentTimeMillis(), LogLevel.Info, "Configuration loaded.")))
         private set
 
     private inline fun <reified T : Enum<T>> readEnum(key: String, fallback: T): T =
@@ -112,9 +128,13 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("palette", palette.name).putString("appearance", appearance.name)
             .putInt("uiScale", uiScale).remove("fontSize").apply()
     }
+    fun changeDeveloperMode(enabled: Boolean) {
+        developerMode = enabled
+        prefs.edit().putBoolean("developerMode", enabled).apply()
+    }
     fun clearLogs() { logs = emptyList() }
     private fun log(level: LogLevel, message: String) {
-        if (level.ordinal >= logLevel.ordinal) logs = (logs + "[${level.name.uppercase()}] $message").takeLast(200)
+        if (level.ordinal >= logLevel.ordinal) logs = (logs + LogEntry(System.currentTimeMillis(), level, message)).takeLast(200)
     }
     private fun post(action: () -> Unit) { handler.post { if (!disposed) action() } }
 
@@ -124,13 +144,22 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         if (blockedReason != null) return
         failure = null
         status = ServerStatus.Starting
+        requests = 0
+        successfulRequests = 0
+        startedAt = null
         log(LogLevel.Info, "Starting local HTTP server.")
         server = LocalServer(
             number,
-            onReady = { post { status = ServerStatus.Running; log(LogLevel.Info, "Listening on 127.0.0.1:$number.") } },
-            onRequest = { message -> post { log(LogLevel.Debug, message) } },
+            onReady = { post { startedAt = SystemClock.elapsedRealtime(); status = ServerStatus.Running; log(LogLevel.Info, "Listening on 127.0.0.1:$number.") } },
+            onRequest = { code -> post {
+                requests++
+                if (code == 200) successfulRequests++
+                log(if (code == 200) LogLevel.Debug else LogLevel.Warning,
+                    if (code == 200) "Health request: 200" else "Unknown endpoint: 404")
+            } },
             onClosed = { error -> post {
                 server = null
+                startedAt = null
                 failure = error
                 status = if (error == null) ServerStatus.Stopped else ServerStatus.Error
                 log(if (error == null) LogLevel.Info else LogLevel.Error, error ?: "Server stopped.")

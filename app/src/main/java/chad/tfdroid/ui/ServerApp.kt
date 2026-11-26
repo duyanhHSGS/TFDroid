@@ -1,6 +1,17 @@
 package chad.tfdroid.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import android.os.SystemClock
+import kotlinx.coroutines.delay
+import java.util.Locale
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import kotlin.math.roundToInt
@@ -10,31 +21,32 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import chad.tfdroid.*
+import chad.tfdroid.R
 
-private enum class Tab(val title: String, val icon: ImageVector) {
-    Server("Server", Icons.Default.Home),
-    Config("Config", Icons.Default.Build),
-    Logs("Logs", Icons.AutoMirrored.Filled.List),
-    Settings("Settings", Icons.Default.Settings)
+private enum class Tab(val title: String, val icon: Int) {
+    Server("Server", R.drawable.ic_server),
+    Config("Config", R.drawable.ic_tune),
+    Logs("Logs", R.drawable.ic_terminal),
+    Settings("Settings", R.drawable.ic_palette)
 }
 
 @Composable
 fun ServerApp(model: ServerModel) {
     var tabName by rememberSaveable { mutableStateOf(Tab.Server.name) }
     val tab = Tab.valueOf(tabName)
+    val stateHolder = rememberSaveableStateHolder()
+    BackHandler(tab != Tab.Server) { tabName = Tab.Server.name }
     val colors = MaterialTheme.colorScheme
     val d = UiDimensions
     Surface(color = colors.background, modifier = Modifier.fillMaxSize()) {
@@ -46,7 +58,7 @@ fun ServerApp(model: ServerModel) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(d.spacing)
                 ) {
-                    Icon(Icons.Default.Home, null, tint = colors.primary, modifier = Modifier.size(d.icon))
+                    Icon(painterResource(R.drawable.ic_server), null, tint = colors.primary, modifier = Modifier.size(d.icon))
                     Text("TFDroid", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
                     IconButton(onClick = { tabName = Tab.Settings.name }) {
                         Icon(Icons.Default.Settings, "Appearance settings", modifier = Modifier.size(d.navIcon))
@@ -68,7 +80,7 @@ fun ServerApp(model: ServerModel) {
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(d.compact),
                                     ) {
-                                        Icon(item.icon, null, tint = if (item == tab) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(d.navIcon))
+                                        Icon(painterResource(item.icon), null, tint = if (item == tab) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(d.navIcon))
                                         Text(item.title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                                     }
                                 }
@@ -76,8 +88,10 @@ fun ServerApp(model: ServerModel) {
                         }
                     }
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                        key(tab) {
-                            Column(
+                        stateHolder.SaveableStateProvider(tab.name) {
+                            if (tab == Tab.Logs) {
+                                LogsScreen(model)
+                            } else Column(
                                 Modifier.widthIn(max = d.contentWidth).fillMaxWidth()
                                     .verticalScroll(rememberScrollState()).padding(d.padding),
                                 verticalArrangement = Arrangement.spacedBy(d.section)
@@ -85,7 +99,7 @@ fun ServerApp(model: ServerModel) {
                                 when (tab) {
                                     Tab.Server -> ServerScreen(model) { tabName = Tab.Config.name }
                                     Tab.Config -> ConfigScreen(model)
-                                    Tab.Logs -> LogsScreen(model)
+                                    Tab.Logs -> Unit
                                     Tab.Settings -> SettingsScreen(model)
                                 }
                             }
@@ -106,7 +120,7 @@ fun ServerApp(model: ServerModel) {
                                         Modifier.background(if (item == tab) colors.primaryContainer else colors.surface, MaterialTheme.shapes.large)
                                             .padding(horizontal = d.spacing, vertical = d.compact),
                                     ) {
-                                        Icon(item.icon, null, tint = if (item == tab) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(d.navIcon))
+                                        Icon(painterResource(item.icon), null, tint = if (item == tab) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(d.navIcon))
                                     }
                                     Text(item.title, style = MaterialTheme.typography.labelMedium, maxLines = 2,
                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -121,7 +135,7 @@ fun ServerApp(model: ServerModel) {
 }
 
 @Composable
-private fun Panel(title: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
+private fun Panel(title: String, icon: Int, content: @Composable ColumnScope.() -> Unit) {
     val d = UiDimensions
     Card(
         Modifier.fillMaxWidth(),
@@ -129,7 +143,7 @@ private fun Panel(title: String, icon: ImageVector, content: @Composable ColumnS
     ) {
         Column(Modifier.padding(d.padding), verticalArrangement = Arrangement.spacedBy(d.spacing)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(d.icon))
+                Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(d.icon))
                 Text(title, style = MaterialTheme.typography.titleLarge)
             }
             content()
@@ -164,18 +178,48 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
     val d = UiDimensions
     val colors = MaterialTheme.colorScheme
     val running = model.status == ServerStatus.Running
-    Panel("Server status", Icons.Default.Home) {
-        Text(model.status.label, style = MaterialTheme.typography.headlineMedium,
-            color = if (running) colors.secondary else colors.onSurface)
-        if (running) Note("Local HTTP health server is accepting connections.")
-        else if (model.status == ServerStatus.Stopped) Note("Start the server to enable local connections.")
+    val started = model.startedAt
+    var elapsed by remember(started) { mutableLongStateOf(0L) }
+    LaunchedEffect(started) {
+        if (started != null) while (true) {
+            elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0) / 1000
+            delay(1000)
+        }
+    }
+    val uptime = if (started == null) "—" else String.format(Locale.ROOT, "%02d:%02d:%02d", elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
+    Panel("Server status", R.drawable.ic_server) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+            Box(Modifier.size(d.compact).background(
+                when (model.status) {
+                    ServerStatus.Running -> colors.secondary
+                    ServerStatus.Error -> colors.error
+                    ServerStatus.Starting, ServerStatus.Stopping -> colors.tertiary
+                    else -> colors.onSurfaceVariant
+                }, MaterialTheme.shapes.small))
+            Text(model.status.label, style = MaterialTheme.typography.headlineMedium,
+                color = if (running) colors.secondary else colors.onSurface)
+        }
         model.failure?.let { Note(it, true) }
+        if (!model.busy) model.blockedReason?.let { Note(it, true) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= d.paletteGridWidth) {
+                Row(horizontalArrangement = Arrangement.spacedBy(d.compact)) {
+                    Metric("Uptime", uptime, Modifier.weight(1f))
+                    Metric("Requests", model.requests.toString(), Modifier.weight(1f))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(d.compact)) {
+                    Metric("Uptime", uptime, Modifier.fillMaxWidth())
+                    Metric("Requests", model.requests.toString(), Modifier.fillMaxWidth())
+                }
+            }
+        }
         Button(
             onClick = { if (running) model.stop() else model.start() },
             enabled = running || (!model.busy && model.blockedReason == null),
             modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
             colors = if (running) ButtonDefaults.buttonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)
-            else ButtonDefaults.buttonColors(),
+                else ButtonDefaults.buttonColors(),
             contentPadding = d.buttonPadding
         ) {
             Icon(if (running) Icons.Default.Close else Icons.Default.PlayArrow, null)
@@ -187,22 +231,82 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
                 else -> "Start server"
             })
         }
-        if (!model.busy) model.blockedReason?.let {
-            Note(it, true)
-            OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Configure server") }
-        }
     }
-    Panel("Server link", Icons.Default.Info) {
+    Panel("Connection", R.drawable.ic_link) {
         Note(if (running) "Local endpoint" else "Endpoint inactive")
-        Text(if (model.forwarding == Forwarding.Local) model.endpoint ?: "Invalid port" else "No active endpoint", style = MaterialTheme.typography.bodyLarge, color = colors.primary)
+        Text(if (model.forwarding == Forwarding.Local) model.endpoint ?: "Invalid port" else "No active endpoint",
+            style = MaterialTheme.typography.bodyLarge, color = colors.primary)
         CopyButton("Copy link", model.endpoint.orEmpty(), running)
-        Note("HTTP health endpoint. MCP unavailable.")
-    }
-    Panel("Configuration", Icons.Default.Build) {
-        Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.titleMedium)
+        HorizontalDivider()
+        Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
         Text("OAuth: ${if (model.oauth) "Enabled" else "Disabled"}", style = MaterialTheme.typography.bodyLarge)
-        Note("Connections are restricted to this device.")
+        Note("HTTP health endpoint. MCP unavailable.")
         OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Edit configuration") }
+    }
+    if (model.developerMode) Panel("Runtime diagnostics", R.drawable.ic_chart) {
+        Text("HTTP 200: ${model.successfulRequests}")
+        Text("HTTP 404: ${model.requests - model.successfulRequests}")
+        Text("Listener: ${if (running) "127.0.0.1:${model.port}" else "Inactive"}")
+        Text("Android API: ${android.os.Build.VERSION.SDK_INT}")
+        Text("Process ID: ${android.os.Process.myPid()}")
+        Text("Internet permission: ${if (LocalContext.current.checkSelfPermission(android.Manifest.permission.INTERNET) == android.content.pm.PackageManager.PERMISSION_GRANTED) "Granted" else "Denied"}")
+        Note("Counters represent completed HTTP responses in the most recent server session.")
+    }
+}
+
+@Composable
+private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+    val d = UiDimensions
+    Column(modifier.background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium).padding(d.spacing),
+        verticalArrangement = Arrangement.spacedBy(d.compact)) {
+        Note(label)
+        Text(value, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable
+private fun ExpandablePanel(title: String, summary: String, icon: Int, initiallyOpen: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable { mutableStateOf(initiallyOpen) }
+    val d = UiDimensions
+    val colors = MaterialTheme.colorScheme
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.surface)) {
+        Row(
+            Modifier.fillMaxWidth().semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
+                .clickable { open = !open }.padding(d.padding),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing),
+        ) {
+            Icon(painterResource(icon), null, tint = colors.primary, modifier = Modifier.size(d.icon))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Note(summary)
+            }
+            Icon(painterResource(if (open) R.drawable.ic_collapse else R.drawable.ic_expand), null, tint = colors.onSurfaceVariant)
+        }
+        if (open) Column(Modifier.padding(start = d.padding, end = d.padding, bottom = d.padding),
+            verticalArrangement = Arrangement.spacedBy(d.spacing), content = content)
+    }
+}
+
+@Composable
+private fun <T> Selector(label: String, values: List<T>, selected: T, enabled: Boolean = true, name: (T) -> String, choose: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val d = UiDimensions
+    Column(verticalArrangement = Arrangement.spacedBy(d.compact)) {
+        Text(label, style = MaterialTheme.typography.titleMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+                Text(name(selected), modifier = Modifier.weight(1f))
+                Icon(painterResource(R.drawable.ic_expand), null)
+            }
+            DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
+                values.forEach { value ->
+                    DropdownMenuItem(text = { Text(name(value), style = MaterialTheme.typography.bodyLarge) },
+                        onClick = { open = false; choose(value) },
+                        trailingIcon = if (value == selected) { { Icon(Icons.Default.Check, "Selected") } } else null)
+                }
+            }
+        }
     }
 }
 
@@ -244,8 +348,8 @@ private fun ConfigScreen(model: ServerModel) {
     val editable = !model.busy
     Text("Configuration", style = MaterialTheme.typography.headlineSmall)
     if (!editable) Note("Stop the server before changing configuration.", true)
-    Panel("Forwarding mode", Icons.Default.Build) {
-        Choices(Forwarding.entries, model.forwarding, editable, { it.label }, model::changeForwarding)
+    ExpandablePanel("Forwarding", model.forwarding.label, R.drawable.ic_network, initiallyOpen = true) {
+        Selector("Forwarding mode", Forwarding.entries, model.forwarding, editable, { it.label }, model::changeForwarding)
         if (model.forwarding != Forwarding.Local) {
             val config = model.providers.getValue(model.forwarding)
             Note("Forwarding unavailable.", true)
@@ -260,7 +364,7 @@ private fun ConfigScreen(model: ServerModel) {
             Note("Provider URLs and credentials are kept in memory only.")
         }
     }
-    Panel("Authentication", Icons.Default.Lock) {
+    ExpandablePanel("Authentication", if (model.oauth) "OAuth enabled" else "OAuth disabled", R.drawable.ic_shield, initiallyOpen = model.oauth) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("OAuth mode", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Switch(checked = model.oauth, onCheckedChange = model::changeOAuth, enabled = editable)
@@ -276,7 +380,7 @@ private fun ConfigScreen(model: ServerModel) {
             Note("No authentication. Know who can access your server.", true)
         }
     }
-    Panel("Server arguments", Icons.Default.Build) {
+    ExpandablePanel("Server arguments", "Port ${model.port} · ${model.logLevel.label}", R.drawable.ic_tune) {
         Text("Host: 127.0.0.1", style = MaterialTheme.typography.bodyLarge)
         OutlinedTextField(
             value = model.port, onValueChange = model::changePort, label = { Text("Port") },
@@ -285,8 +389,7 @@ private fun ConfigScreen(model: ServerModel) {
             modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
             supportingText = if (model.portNumber == null) { { Text("Enter 1024–65535.") } } else null
         )
-        Text("Log level", style = MaterialTheme.typography.titleMedium)
-        Choices(LogLevel.entries, model.logLevel, editable, { it.label }, model::changeLevel)
+        Selector("Log level", LogLevel.entries, model.logLevel, editable, { it.label }, model::changeLevel)
         Text("Generated arguments", style = MaterialTheme.typography.titleMedium)
         Text(model.arguments, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium).padding(d.spacing))
@@ -297,14 +400,61 @@ private fun ConfigScreen(model: ServerModel) {
 
 @Composable
 private fun LogsScreen(model: ServerModel) {
-    Text("Developer logs", style = MaterialTheme.typography.headlineSmall)
-    Panel("Runtime diagnostics", Icons.AutoMirrored.Filled.List) {
-        if (model.logs.isEmpty()) Note("No logs.")
-        model.logs.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        CopyButton("Copy logs", model.logs.joinToString("\n"), model.logs.isNotEmpty())
-        OutlinedButton(onClick = model::clearLogs, modifier = Modifier.fillMaxWidth().heightIn(min = UiDimensions.touch)) { Text("Clear logs") }
-        Note("Last 200 entries. Credentials are excluded.")
+    val d = UiDimensions
+    val colors = MaterialTheme.colorScheme
+    var search by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("All") }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    val filtered = remember(model.logs, search, filter) {
+        model.logs.filter { entry ->
+            (filter == "All" || entry.level.label == filter) &&
+                (search.isBlank() || entry.formatted().contains(search, ignoreCase = true))
+        }.asReversed()
     }
+    LazyColumn(Modifier.widthIn(max = d.contentWidth).fillMaxSize(),
+        contentPadding = PaddingValues(d.padding),
+        verticalArrangement = Arrangement.spacedBy(d.spacing)) {
+        item {
+            Text("Runtime logs", style = MaterialTheme.typography.headlineSmall)
+        }
+        item {
+            Panel("Filter", R.drawable.ic_terminal) {
+                OutlinedTextField(value = search, onValueChange = { search = it },
+                    label = { Text("Search logs") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    trailingIcon = if (search.isNotEmpty()) { { IconButton(onClick = { search = "" }) { Icon(Icons.Default.Close, "Clear search") } } } else null,
+                    textStyle = MaterialTheme.typography.bodyLarge)
+                Selector("Severity", listOf("All") + LogLevel.entries.map { it.label }, filter, name = { it }) { filter = it }
+                Note("${filtered.size} of ${model.logs.size} entries · newest first")
+                CopyButton("Copy logs", filtered.joinToString("\n") { it.formatted() }, filtered.isNotEmpty())
+                OutlinedButton(onClick = { confirmClear = true }, enabled = model.logs.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Clear logs") }
+            }
+        }
+        if (filtered.isEmpty()) item { Note(if (model.logs.isEmpty()) "No logs." else "No matching logs.") }
+        items(filtered) { entry ->
+            val tint = when (entry.level) {
+                LogLevel.Debug -> colors.onSurfaceVariant
+                LogLevel.Info -> colors.primary
+                LogLevel.Warning -> colors.tertiary
+                LogLevel.Error -> colors.error
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = colors.surface)) {
+                Row(Modifier.fillMaxWidth().padding(d.spacing), horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                    Box(Modifier.width(d.selectedBorder).height(d.icon).background(tint))
+                    Text(entry.formatted(), color = tint, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+        item { Note("Last 200 entries. Credentials are excluded.") }
+    }
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Clear all logs?") },
+        text = { Text("This removes all runtime log entries.") },
+        confirmButton = { TextButton(onClick = { model.clearLogs(); confirmClear = false }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -342,7 +492,7 @@ private fun PaletteCard(palette: ThemePalette, model: ServerModel, modifier: Mod
 private fun SettingsScreen(model: ServerModel) {
     val d = UiDimensions
     Text("Settings", style = MaterialTheme.typography.headlineSmall)
-    Panel("UI size", Icons.Default.Settings) {
+    Panel("UI size", R.drawable.ic_scale) {
         Text("${model.uiScale}%", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
         CompositionLocalProvider(LocalDensity provides LocalSystemDensity.current) {
             Slider(
@@ -378,7 +528,7 @@ private fun SettingsScreen(model: ServerModel) {
         }
         Note("Adjusts text, icons, controls and spacing.")
     }
-    Panel("Appearance", Icons.Default.Settings) {
+    Panel("Appearance", R.drawable.ic_palette) {
         Text("Color theme", style = MaterialTheme.typography.titleMedium)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val columns = if (maxWidth >= d.paletteGridWidth) 2 else 1
@@ -397,7 +547,14 @@ private fun SettingsScreen(model: ServerModel) {
             modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
         ) { Text("Restore default appearance") }
     }
-    Panel("About", Icons.Default.Info) {
+    Panel("Developer mode", R.drawable.ic_terminal) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Advanced diagnostics", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Switch(checked = model.developerMode, onCheckedChange = model::changeDeveloperMode)
+        }
+        Note("Show HTTP response counters, listener state and runtime information on the Server screen.")
+    }
+    Panel("About", R.drawable.ic_server) {
         Text("TFDroid · v0.1.0-dev", style = MaterialTheme.typography.bodyLarge)
         Note("Local HTTP server")
     }
