@@ -33,6 +33,7 @@ internal enum class Capability(
     Screen("Screen sharing", access = "System capture approval"),
     Notifications("Notifications", permission = Manifest.permission.POST_NOTIFICATIONS),
     Policy("Device policy", true, access = "Status only; Device Owner for policy changes"),
+    Shell("Application shell", true, access = "App UID · Bearer OAuth only", selectable = true),
     Diagnostics("MCP diagnostics", true),
 }
 
@@ -65,6 +66,7 @@ internal data class CapabilityState(
                 Capability.Device -> listOf("get_device_info", "get_memory_info")
                 Capability.Sensors -> listOf("get_available_sensors")
                 Capability.Policy -> listOf("get_device_management_status")
+                Capability.Shell -> if (permissionStatus == "App sandbox") listOf("run_terminal") else emptyList()
                 Capability.Diagnostics -> listOf("get_server_status", "get_capabilities")
                 else -> emptyList()
             }
@@ -73,17 +75,22 @@ internal data class CapabilityState(
     }
 }
 
-internal class CapabilityRegistry(private val context: Context) {
+internal class CapabilityRegistry(private val context: Context, private val listenerAuth: AuthMode? = null) {
     private val prefs = context.getSharedPreferences("capabilities", Context.MODE_PRIVATE)
 
+    private fun shellAuthenticated(): Boolean = listenerAuth?.let { it == AuthMode.OAuth }
+        ?: (context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("authMode", null) == AuthMode.OAuth.name)
+
     fun enabled(capability: Capability): Boolean =
-        capability.implemented && (!capability.selectable || prefs.getBoolean(capability.name, true))
+        capability.implemented && (capability != Capability.Shell || shellAuthenticated()) &&
+            (!capability.selectable || prefs.getBoolean(capability.name, true))
 
     fun setEnabled(capability: Capability, enabled: Boolean) {
         if (capability.selectable) prefs.edit().putBoolean(capability.name, enabled).apply()
     }
 
     private fun permission(capability: Capability): String {
+        if (capability == Capability.Shell) return if (shellAuthenticated()) "App sandbox" else "Select Bearer OAuth"
         if (capability == Capability.Location) {
             return when {
                 permissionGranted(context, Manifest.permission.ACCESS_FINE_LOCATION) -> "Precise"

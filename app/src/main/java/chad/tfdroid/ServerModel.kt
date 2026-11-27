@@ -175,6 +175,7 @@ class ServerModel(private val application: Application) {
             authMode = value
             clearAddressError()
             prefs.edit().putString("authMode", value.name).remove("oauth").apply()
+            refreshCapabilities()
         }
     }
     fun changeBearer(value: String) {

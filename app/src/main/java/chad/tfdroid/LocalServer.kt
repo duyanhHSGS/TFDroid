@@ -92,7 +92,7 @@ internal class LocalServer(
                         allowedHosts = hosts,
                         allowedOrigins = origins,
                     ) {
-                        createDeviceMcpServer(context, onToolLog) {
+                        createDeviceMcpServer(context, onToolLog, authMode) {
                             buildJsonObject {
                                 put("status", if (stopSignal.count == 0L) "stopping" else "running")
                                 put("uptime_seconds", (SystemClock.elapsedRealtime() - started.get()).coerceAtLeast(0) / 1000)

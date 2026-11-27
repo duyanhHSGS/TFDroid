@@ -535,7 +535,8 @@ private fun CapabilitiesScreen(model: ServerModel) {
                 }
                 if (state.capability.selectable) {
                     Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
-                        enabled = state.hardwareAvailable != false)
+                        enabled = state.hardwareAvailable != false &&
+                            (state.capability != Capability.Shell || state.permissionStatus == "App sandbox"))
                 } else {
                     Icon(painterResource(if (state.available) R.drawable.ic_shield else R.drawable.ic_expand),
                         contentDescription = state.status, tint = MaterialTheme.colorScheme.onSurfaceVariant,

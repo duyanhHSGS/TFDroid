@@ -21,9 +21,10 @@ import kotlinx.serialization.json.*
 internal fun createDeviceMcpServer(
     context: Context,
     log: (LogLevel, String) -> Unit,
+    authMode: AuthMode,
     status: () -> JsonObject,
 ): Server {
-    val registry = CapabilityRegistry(context)
+    val registry = CapabilityRegistry(context, authMode)
     val server = Server(
         serverInfo = Implementation(name = "TFDroid", version = "0.1.0-dev"),
         options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
@@ -117,5 +118,6 @@ internal fun createDeviceMcpServer(
     register("get_device_management_status", "Read whether TFDroid is Device Owner, Profile Owner or active device admin. Does not change policies.", Capability.Policy) {
         managementStatus(context).json()
     }
+    if (authMode == AuthMode.OAuth) registerAppShell(server, context, registry, log)
     return server
 }
