@@ -49,6 +49,7 @@ internal data class ServerConfig(
 
 class ServerModel(private val application: Application) {
     private val prefs = application.getSharedPreferences("settings", 0)
+    init { prefs.edit().remove("publicOrigin").apply() }
     private var pendingStart: ServerConfig? = null
     private val registry = CapabilityRegistry(application)
     internal var capabilityStates by mutableStateOf(registry.snapshot())
@@ -81,8 +82,6 @@ class ServerModel(private val application: Application) {
         private set
     var authMode by mutableStateOf(readEnum("authMode", if (prefs.getBoolean("oauth", false)) AuthMode.OAuth else AuthMode.None))
         private set
-    var publicOrigin by mutableStateOf(prefs.getString("publicOrigin", "") ?: "")
-        private set
     private val credentials = CredentialStore(application)
     private val initialBearer = runCatching { credentials.read("bearer") }
     private var savedBearer by mutableStateOf(initialBearer.getOrDefault(""))
@@ -92,8 +91,8 @@ class ServerModel(private val application: Application) {
         private set
     val bearerSaved: Boolean get() = bearer == savedBearer && credentialError == null
     val bearerValid: Boolean get() = bearer.length in 32..256 && bearer.matches(Regex("[A-Za-z0-9._~+/-]+=*"))
-    val normalizedOrigin: String? get() = httpsOrigin(publicOrigin)
-    val oauthEndpoint: String? get() = authMode.protectedPath?.let { path -> normalizedOrigin?.plus(path) }
+    val localOrigin: String? get() = (activeAddress ?: configuredAddress)?.endpointBase
+    val oauthEndpoint: String? get() = authMode.protectedPath?.let { path -> localOrigin?.plus(path) }
     var appearance by mutableStateOf(readEnum("appearance", Appearance.Dark))
         private set
     var palette by mutableStateOf(readEnum("palette", ThemePalette.Lagoon))
@@ -146,7 +145,6 @@ class ServerModel(private val application: Application) {
         hostName == null -> "Enter a valid host address."
         portNumber == null -> "Enter a port from 1024 to 65535."
         forwarding != Forwarding.Local -> "${forwarding.label} forwarding is unavailable."
-        authMode != AuthMode.None && normalizedOrigin == null -> "Enter a public HTTPS origin."
         authMode != AuthMode.None && !bearerValid -> "Enter a bearer of at least 32 characters."
         authMode != AuthMode.None && !bearerSaved -> "Save the bearer."
         else -> null
@@ -177,13 +175,6 @@ class ServerModel(private val application: Application) {
             authMode = value
             clearAddressError()
             prefs.edit().putString("authMode", value.name).remove("oauth").apply()
-        }
-    }
-    fun changePublicOrigin(value: String) {
-        if (!busy && value.length <= 512 && value.none(Char::isISOControl)) {
-            publicOrigin = value
-            clearAddressError()
-            prefs.edit().putString("publicOrigin", value).apply()
         }
     }
     fun changeBearer(value: String) {
@@ -253,7 +244,7 @@ class ServerModel(private val application: Application) {
         activeAddress = address
         pendingStart = ServerConfig(
             address.host, address.port, authMode,
-            if (authMode == AuthMode.None) null else normalizedOrigin,
+            if (authMode == AuthMode.None) null else address.endpointBase,
             if (authMode == AuthMode.None) null else savedBearer,
         )
         status = ServerStatus.Starting

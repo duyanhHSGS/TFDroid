@@ -26,7 +26,7 @@ internal class LocalServer(
     private val host: String,
     private val port: Int,
     private val authMode: AuthMode,
-    private val publicOrigin: String?,
+    private val localOrigin: String?,
     private val bearer: String?,
     private val onReady: () -> Unit,
     private val onRequest: (Int) -> Unit,
@@ -60,12 +60,12 @@ internal class LocalServer(
     private fun serve() {
         var failure: String? = null
         try {
-            val hosts = (allowedHosts() + listOfNotNull(publicOrigin?.let { URI(it).host })).distinct()
-            val origins = (hosts.map { "http://$it" } + listOfNotNull(publicOrigin)).distinct()
+            val hosts = (allowedHosts() + listOfNotNull(localOrigin?.let { URI(it).host })).distinct()
+            val origins = (hosts.flatMap { listOf("http://$it", "http://$it:$port") } + listOfNotNull(localOrigin)).distinct()
             val mcpPath = if (authMode == AuthMode.Both) "/mcp/{access?}" else "/mcp"
             val protectedPath = authMode.protectedPath
             val auth = protectedPath?.let {
-                BearerOAuth(requireNotNull(bearer), requireNotNull(publicOrigin), it, hosts)
+                BearerOAuth(requireNotNull(bearer), requireNotNull(localOrigin), it, hosts)
             }
             val engine = embeddedServer(CIO, host = host, port = port) {
                 install(createApplicationPlugin("ResponseMetrics") {

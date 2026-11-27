@@ -257,7 +257,7 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
             Text(url, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
             CopyButton("Copy OAuth link", url, running)
         }
-        if (model.authMode == AuthMode.Both) model.normalizedOrigin?.let { origin ->
+        if (model.authMode == AuthMode.Both) model.localOrigin?.let { origin ->
             Note("No auth")
             Text("$origin/mcp", style = MaterialTheme.typography.bodyLarge, color = colors.primary)
             CopyButton("Copy no-auth link", "$origin/mcp", running)
@@ -356,16 +356,22 @@ private fun <T> Choices(values: List<T>, selected: T, enabled: Boolean = true, l
 
 @Composable
 private fun SecretField(label: String, value: String, enabled: Boolean, change: (String) -> Unit) {
-    var visible by remember { mutableStateOf(false) }
+    var visible by remember(label) { mutableStateOf(false) }
     OutlinedTextField(
         value = value, onValueChange = change, label = { Text(label) }, singleLine = true,
-        enabled = enabled, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
+        readOnly = !enabled, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    painterResource(if (visible) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
+                    contentDescription = if (visible) "Hide credential" else "Show credential",
+                    modifier = Modifier.size(UiDimensions.navIcon),
+                )
+            }
+        },
     )
-    OutlinedButton(onClick = { visible = !visible }, modifier = Modifier.fillMaxWidth().heightIn(min = UiDimensions.touch)) {
-        Text(if (visible) "Hide credential" else "Show credential")
-    }
 }
 
 @Composable
@@ -393,13 +399,7 @@ private fun ConfigScreen(model: ServerModel) {
     ExpandablePanel("Authentication", model.authMode.label, R.drawable.ic_shield, initiallyOpen = model.authMode != AuthMode.None) {
         Selector("Authentication mode", AuthMode.entries, model.authMode, editable, { it.label }, model::changeAuthMode)
         if (model.authMode != AuthMode.None) {
-            OutlinedTextField(
-                value = model.publicOrigin, onValueChange = model::changePublicOrigin,
-                label = { Text("Public HTTPS origin") }, singleLine = true,
-                enabled = editable, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                isError = model.publicOrigin.isNotEmpty() && model.normalizedOrigin == null,
-            )
+            model.localOrigin?.let { Note("OAuth origin: $it") }
             SecretField("Bearer token", model.bearer, editable, model::changeBearer)
             Note("${model.bearer.length} characters · ${if (model.bearerSaved && model.bearerValid) "Saved" else "Not saved"}")
             model.credentialError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
@@ -412,7 +412,7 @@ private fun ConfigScreen(model: ServerModel) {
             Note("Bearer lifetime: Permanent")
             Note("OAuth lifetime: 10 years")
             model.oauthEndpoint?.let { Note("OAuth: $it") }
-            if (model.authMode == AuthMode.Both) model.normalizedOrigin?.let { Note("No auth: $it/mcp") }
+            if (model.authMode == AuthMode.Both) model.localOrigin?.let { Note("No auth: $it/mcp") }
         }
     }
     ExpandablePanel("Server arguments", "${model.host} · Port ${model.port}", R.drawable.ic_tune) {

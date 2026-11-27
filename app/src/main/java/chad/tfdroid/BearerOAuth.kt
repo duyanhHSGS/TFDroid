@@ -26,14 +26,6 @@ enum class AuthMode(val label: String) {
     }
 }
 
-internal fun httpsOrigin(value: String): String? = try {
-    val uri = URI(value.trim())
-    if (uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null &&
-        uri.port == -1 && uri.rawPath in listOf("", "/") &&
-        uri.rawQuery == null && uri.rawFragment == null
-    ) "https://${uri.host.lowercase(java.util.Locale.ROOT)}" else null
-} catch (_: java.net.URISyntaxException) { null }
-
 private const val TEN_YEARS = 315_360_000
 private const val MAX_BODY = 8192
 private const val MAX_PENDING = 256
