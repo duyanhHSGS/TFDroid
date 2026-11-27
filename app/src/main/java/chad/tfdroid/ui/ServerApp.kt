@@ -521,26 +521,36 @@ private fun CapabilitiesScreen(model: ServerModel) {
             adminLauncher.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
         }, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("App permissions") }
     }
-    Panel("Tool families", R.drawable.ic_network) {
-        Note("${states.count { it.available }} of ${states.size} available")
-        states.forEachIndexed { index, state ->
-            if (index > 0) HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.compact)) {
-                    Text(state.capability.label, style = MaterialTheme.typography.titleMedium)
-                    Text(state.status, style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
-                    if (state.capability.access != "Standard") Note(state.capability.access)
-                }
-                if (state.capability.selectable) {
-                    Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
-                        enabled = state.hardwareAvailable != false &&
-                            (state.capability != Capability.Shell || state.permissionStatus == "App sandbox"))
-                } else {
-                    Icon(painterResource(if (state.available) R.drawable.ic_shield else R.drawable.ic_expand),
-                        contentDescription = state.status, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(d.navIcon))
+    val implemented = states.filter { it.capability.implemented }
+    val unavailable = states.filterNot { it.capability.implemented }
+    for ((heading, rows) in listOf("Tool families" to implemented, "Not implemented" to unavailable)) {
+        Panel(heading, R.drawable.ic_network) {
+            if (heading == "Tool families") {
+                val available = rows.filter { it.available }
+                Note("${available.size} of ${rows.size} families enabled")
+                Note("${available.sumOf { it.toolNames.size }} of ${rows.sumOf { it.toolNames.size }} tools enabled")
+            } else {
+                Note("${rows.size} unavailable families")
+            }
+            rows.forEachIndexed { index, state ->
+                if (index > 0) HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.compact)) {
+                        Text(state.capability.label, style = MaterialTheme.typography.titleMedium)
+                        Text(state.status, style = MaterialTheme.typography.bodyMedium,
+                            color = if (state.available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
+                        if (state.capability.access != "Standard") Note(state.capability.access)
+                    }
+                    if (state.capability.selectable) {
+                        Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
+                            enabled = state.hardwareAvailable != false &&
+                                (state.capability != Capability.Shell || state.permissionStatus == "App sandbox"))
+                    } else {
+                        Icon(painterResource(if (state.available) R.drawable.ic_shield else R.drawable.ic_expand),
+                            contentDescription = state.status, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(d.navIcon))
+                    }
                 }
             }
         }

@@ -32,9 +32,9 @@ internal enum class Capability(
     Applications("Applications", access = "Android package visibility / owner policies"),
     Screen("Screen sharing", access = "System capture approval"),
     Notifications("Notifications", permission = Manifest.permission.POST_NOTIFICATIONS),
-    Policy("Device policy", true, access = "Status only; Device Owner for policy changes"),
+    Policy("Device policy", true, access = "Status only; Device Owner for policy changes", selectable = true),
     Shell("Application shell", true, access = "App UID · Bearer OAuth only", selectable = true),
-    Diagnostics("MCP diagnostics", true),
+    Diagnostics("MCP diagnostics", true, selectable = true),
 }
 
 internal data class CapabilityState(
@@ -50,6 +50,15 @@ internal data class CapabilityState(
         !enabled -> "Disabled"
         else -> "Available"
     }
+    val toolNames: List<String> get() = when (capability) {
+        Capability.Battery -> listOf("get_battery")
+        Capability.Device -> listOf("get_device_info", "get_memory_info")
+        Capability.Sensors -> listOf("get_available_sensors")
+        Capability.Policy -> listOf("get_device_management_status")
+        Capability.Shell -> listOf("run_terminal")
+        Capability.Diagnostics -> listOf("get_server_status", "get_capabilities")
+        else -> emptyList()
+    }
     fun json() = buildJsonObject {
         put("id", capability.name.lowercase(java.util.Locale.ROOT))
         put("label", capability.label)
@@ -61,16 +70,9 @@ internal data class CapabilityState(
         put("access", capability.access)
         put("status", status)
         putJsonArray("tools") {
-            val names = when (capability) {
-                Capability.Battery -> listOf("get_battery")
-                Capability.Device -> listOf("get_device_info", "get_memory_info")
-                Capability.Sensors -> listOf("get_available_sensors")
-                Capability.Policy -> listOf("get_device_management_status")
-                Capability.Shell -> if (permissionStatus == "App sandbox") listOf("run_terminal") else emptyList()
-                Capability.Diagnostics -> listOf("get_server_status", "get_capabilities")
-                else -> emptyList()
+            if (capability != Capability.Shell || permissionStatus == "App sandbox") {
+                toolNames.forEach { add(it) }
             }
-            names.forEach { add(it) }
         }
     }
 }
