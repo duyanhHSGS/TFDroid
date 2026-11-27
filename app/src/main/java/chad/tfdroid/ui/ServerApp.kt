@@ -152,9 +152,9 @@ private fun Panel(title: String, icon: Int, content: @Composable ColumnScope.() 
 }
 
 @Composable
-private fun Note(text: String, warning: Boolean = false) {
+private fun Note(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium,
-        color = if (warning) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -199,8 +199,10 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
             Text(model.status.label, style = MaterialTheme.typography.headlineMedium,
                 color = if (running) colors.secondary else colors.onSurface)
         }
-        model.failure?.let { Note(it, true) }
-        if (!model.busy) model.blockedReason?.let { Note(it, true) }
+        model.failure?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+        }
+        if (!model.busy) model.blockedReason?.let { Note(it) }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             if (maxWidth >= d.paletteGridWidth) {
                 Row(horizontalArrangement = Arrangement.spacedBy(d.compact)) {
@@ -234,13 +236,15 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
     }
     Panel("Connection", R.drawable.ic_link) {
         Note(if (running) "Local endpoint" else "Endpoint inactive")
-        Text(if (model.forwarding == Forwarding.Local) model.endpoint ?: "Invalid port" else "No active endpoint",
+        Text(if (model.forwarding == Forwarding.Local) model.endpoint ?: "Invalid host or port" else "No active endpoint",
             style = MaterialTheme.typography.bodyLarge, color = colors.primary)
         CopyButton("Copy link", model.endpoint.orEmpty(), running)
         HorizontalDivider()
         Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
         Text("OAuth: ${if (model.oauth) "Enabled" else "Disabled"}", style = MaterialTheme.typography.bodyLarge)
         Note("MCP over Streamable HTTP")
+        model.activeListener?.let { Note("Listener: $it") }
+        if (model.pendingAddressChange) Note("Address changes apply on next start.")
         model.healthEndpoint?.let { Note("Health: $it") }
         OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Edit configuration") }
     }
@@ -248,7 +252,7 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         Text("HTTP 200: ${model.successfulRequests}")
         Text("HTTP 404: ${model.notFoundRequests}")
         Text("Other responses: ${model.requests - model.successfulRequests - model.notFoundRequests}")
-        Text("Listener: ${if (running) "127.0.0.1:${model.port}" else "Inactive"}")
+        Text("Listener: ${if (running) model.activeListener else "Inactive"}")
         Text("Android API: ${android.os.Build.VERSION.SDK_INT}")
         Text("Process ID: ${android.os.Process.myPid()}")
         Text("Internet permission: ${if (LocalContext.current.checkSelfPermission(android.Manifest.permission.INTERNET) == android.content.pm.PackageManager.PERMISSION_GRANTED) "Granted" else "Denied"}")
@@ -349,12 +353,12 @@ private fun ConfigScreen(model: ServerModel) {
     val d = UiDimensions
     val editable = !model.busy
     Text("Configuration", style = MaterialTheme.typography.headlineSmall)
-    if (!editable) Note("Stop the server before changing configuration.", true)
+    if (!editable) Note("Host and port changes apply on next start.")
     ExpandablePanel("Forwarding", model.forwarding.label, R.drawable.ic_network, initiallyOpen = true) {
         Selector("Forwarding mode", Forwarding.entries, model.forwarding, editable, { it.label }, model::changeForwarding)
         if (model.forwarding != Forwarding.Local) {
             val config = model.providers.getValue(model.forwarding)
-            Note("Forwarding unavailable.", true)
+            Note("Forwarding unavailable.")
             OutlinedTextField(
                 value = config.url, onValueChange = model::changeProviderUrl,
                 label = { Text(model.forwarding.urlLabel) }, singleLine = true,
@@ -372,26 +376,32 @@ private fun ConfigScreen(model: ServerModel) {
             Switch(checked = model.oauth, onCheckedChange = model::changeOAuth, enabled = editable)
         }
         if (model.oauth) {
-            Note("OAuth unavailable.", true)
+            Note("OAuth unavailable.")
             SecretField("Bearer OAuth code", model.bearer, editable, model::changeBearer)
             Text("${model.bearer.length} characters", style = MaterialTheme.typography.bodyMedium)
             Button(onClick = model::generateBearer, enabled = editable, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Generate random bearer") }
             CopyButton("Copy bearer", model.bearer, model.bearer.isNotEmpty(), sensitive = true)
             Note("Generated locally using secure randomness. Kept in memory only.")
-        } else {
-            Note("No authentication. Know who can access your server.", true)
         }
     }
-    ExpandablePanel("Server arguments", "Port ${model.port} · ${model.logLevel.label}", R.drawable.ic_tune) {
-        Text("Host: 127.0.0.1", style = MaterialTheme.typography.bodyLarge)
+    ExpandablePanel("Server arguments", "${model.host} · Port ${model.port}", R.drawable.ic_tune) {
+        OutlinedTextField(
+            value = model.host, onValueChange = model::changeHost, label = { Text("Host") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
+            isError = model.hostName == null,
+            modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
+            supportingText = if (model.hostName == null) { { Text("Enter a valid host address.") } } else null
+        )
         OutlinedTextField(
             value = model.port, onValueChange = model::changePort, label = { Text("Port") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
-            enabled = editable, isError = model.portNumber == null,
+            isError = model.portNumber == null,
             modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
             supportingText = if (model.portNumber == null) { { Text("Enter 1024–65535.") } } else null
         )
         Selector("Log level", LogLevel.entries, model.logLevel, editable, { it.label }, model::changeLevel)
+        model.configuredEndpoint?.let { Note("Endpoint: $it") }
+        if (model.pendingAddressChange) Note("Address changes apply on next start.")
         Text("Generated arguments", style = MaterialTheme.typography.titleMedium)
         Text(model.arguments, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium).padding(d.spacing))

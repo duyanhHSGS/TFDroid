@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import chad.tfdroid.ui.Appearance
 import chad.tfdroid.ui.ThemePalette
 import chad.tfdroid.ui.UiScale
+import java.net.URI
 import java.security.SecureRandom
 
 enum class Forwarding(val label: String, val urlLabel: String, val credentialLabel: String?) {
@@ -32,6 +33,17 @@ data class LogEntry(val time: Long, val level: LogLevel, val message: String) {
 
 data class ProviderConfig(val url: String = "", val credential: String = "")
 
+internal fun urlHost(host: String): String = if (':' in host) "[$host]" else host
+
+private data class ListenerAddress(val host: String, val port: Int) {
+    val authority: String get() = "${urlHost(host)}:$port"
+    val endpointBase: String get() = "http://${urlHost(when (host) {
+        "0.0.0.0" -> "127.0.0.1"
+        "::" -> "::1"
+        else -> host
+    })}:$port"
+}
+
 class ServerModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("settings", 0)
     private val handler = Handler(Looper.getMainLooper())
@@ -44,6 +56,9 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         private set
     var forwarding by mutableStateOf(readEnum("forwarding", Forwarding.Local))
         private set
+    var host by mutableStateOf(prefs.getString("host", "127.0.0.1") ?: "127.0.0.1")
+        private set
+    private var activeAddress by mutableStateOf<ListenerAddress?>(null)
     var port by mutableStateOf(prefs.getString("port", "6767") ?: "6767")
         private set
     var logLevel by mutableStateOf(readEnum("level", LogLevel.Info))
@@ -82,18 +97,51 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
 
     val busy: Boolean get() = status in setOf(ServerStatus.Starting, ServerStatus.Running, ServerStatus.Stopping)
     val portNumber: Int? get() = port.toIntOrNull()?.takeIf { it in 1024..65535 }
-    val endpoint: String? get() = portNumber?.let { "http://127.0.0.1:$it/mcp" }
-    val healthEndpoint: String? get() = portNumber?.let { "http://127.0.0.1:$it/health" }
+    val hostName: String? get() {
+        val value = host.trim().removeSurrounding("[", "]")
+        if (value.isEmpty() || '%' in value) return null
+        val authority = urlHost(value)
+        return try {
+            val uri = URI("http://$authority")
+            value.takeIf { uri.host != null && uri.rawAuthority == authority && uri.port == -1 && uri.rawUserInfo == null && uri.rawPath.isEmpty() && uri.rawQuery == null && uri.rawFragment == null }
+        } catch (_: java.net.URISyntaxException) { null }
+    }
+    private val configuredAddress: ListenerAddress? get() {
+        val name = hostName ?: return null
+        return ListenerAddress(name, portNumber ?: return null)
+    }
+    val activeListener: String? get() = activeAddress?.authority
+    val pendingAddressChange: Boolean get() = activeAddress?.let { it != configuredAddress } ?: false
+    val configuredEndpoint: String? get() = configuredAddress?.endpointBase?.plus("/mcp")
+    val endpoint: String? get() = (activeAddress ?: configuredAddress)?.endpointBase?.plus("/mcp")
+    val healthEndpoint: String? get() = (activeAddress ?: configuredAddress)?.endpointBase?.plus("/health")
     val blockedReason: String? get() = when {
+        hostName == null -> "Enter a valid host address."
         portNumber == null -> "Enter a port from 1024 to 65535."
         forwarding != Forwarding.Local -> "${forwarding.label} forwarding is unavailable."
         oauth -> "OAuth unavailable. Disable OAuth to start the local server."
         else -> null
     }
-    val arguments: String get() = "--host 127.0.0.1\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--oauth ${if (oauth) "on" else "off"}\n--log-level ${logLevel.name.lowercase()}"
+    val arguments: String get() = "--host $host\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--oauth ${if (oauth) "on" else "off"}\n--log-level ${logLevel.name.lowercase()}"
 
     fun changeForwarding(value: Forwarding) { if (!busy) { forwarding = value; prefs.edit().putString("forwarding", value.name).apply() } }
-    fun changePort(value: String) { if (!busy && value.length <= 5 && value.all(Char::isDigit)) { port = value; if (status == ServerStatus.Error) { status = ServerStatus.Stopped; failure = null }; prefs.edit().putString("port", value).apply() } }
+    fun changeHost(value: String) {
+        if (value.length <= 253 && value.none(Char::isISOControl)) {
+            host = value
+            clearAddressError()
+            prefs.edit().putString("host", value).apply()
+        }
+    }
+    fun changePort(value: String) {
+        if (value.length <= 5 && value.all { it in '0'..'9' }) {
+            port = value
+            clearAddressError()
+            prefs.edit().putString("port", value).apply()
+        }
+    }
+    private fun clearAddressError() {
+        if (status == ServerStatus.Error) { status = ServerStatus.Stopped; failure = null }
+    }
     fun changeLevel(value: LogLevel) { if (!busy) { logLevel = value; prefs.edit().putString("level", value.name).apply() } }
     fun changeOAuth(value: Boolean) { if (!busy) { oauth = value; prefs.edit().putBoolean("oauth", value).apply() } }
     fun changeBearer(value: String) { if (!busy && value.length <= 256) bearer = value }
@@ -143,9 +191,10 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
 
     fun start() {
         if (busy) return
-        val number = portNumber ?: return
+        val address = configuredAddress ?: return
         if (blockedReason != null) return
         failure = null
+        activeAddress = address
         status = ServerStatus.Starting
         requests = 0
         successfulRequests = 0
@@ -154,8 +203,9 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         log(LogLevel.Info, "Starting local MCP server.")
         server = LocalServer(
             getApplication<Application>(),
-            number,
-            onReady = { post { startedAt = SystemClock.elapsedRealtime(); status = ServerStatus.Running; log(LogLevel.Info, "Listening on 127.0.0.1:$number.") } },
+            address.host,
+            address.port,
+            onReady = { post { startedAt = SystemClock.elapsedRealtime(); status = ServerStatus.Running; log(LogLevel.Info, "Listening on ${address.authority}.") } },
             onRequest = { code -> post {
                 requests++
                 if (code == 200) successfulRequests++
@@ -164,6 +214,7 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
             } },
             onClosed = { error -> post {
                 server = null
+                activeAddress = null
                 startedAt = null
                 failure = error
                 status = if (error == null) ServerStatus.Stopped else ServerStatus.Error

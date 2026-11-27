@@ -12,14 +12,16 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import io.modelcontextprotocol.kotlin.sdk.server.mcpStreamableHttp
+import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** Owns the loopback HTTP listener and its lifetime. */
+/** Owns the HTTP listener and its lifetime. */
 internal class LocalServer(
     private val context: Context,
+    private val host: String,
     private val port: Int,
     private val onReady: () -> Unit,
     private val onRequest: (Int) -> Unit,
@@ -37,10 +39,23 @@ internal class LocalServer(
         stopSignal.countDown()
     }
 
+    private fun allowedHosts(): List<String> {
+        val addresses = mutableSetOf("localhost", "127.0.0.1", "[::1]", urlHost(host))
+        if (host == "0.0.0.0" || host == "::") {
+            NetworkInterface.getNetworkInterfaces()?.toList()?.forEach { network ->
+                network.inetAddresses.toList().forEach { address ->
+                    address.hostAddress?.substringBefore('%')?.let { addresses.add(urlHost(it)) }
+                }
+            }
+        }
+        return addresses.toList()
+    }
+
     private fun serve() {
         var failure: String? = null
         try {
-            val engine = embeddedServer(CIO, host = "127.0.0.1", port = port) {
+            val hosts = allowedHosts()
+            val engine = embeddedServer(CIO, host = host, port = port) {
                 install(createApplicationPlugin("ResponseMetrics") {
                     on(ResponseSent) { call ->
                         val code = call.response.status()?.value ?: 200
@@ -53,13 +68,18 @@ internal class LocalServer(
                         call.respondText("""{"status":"ok","mode":"local-test"}""", ContentType.Application.Json)
                     }
                 }
-                mcpStreamableHttp(path = "/mcp") {
+                mcpStreamableHttp(
+                    path = "/mcp",
+                    enableDnsRebindingProtection = true,
+                    allowedHosts = hosts,
+                    allowedOrigins = hosts.map { "http://$it" },
+                ) {
                     createDeviceMcpServer(context) {
                         buildJsonObject {
                             put("status", if (stopSignal.count == 0L) "stopping" else "running")
                             put("uptime_seconds", (SystemClock.elapsedRealtime() - started.get()).coerceAtLeast(0) / 1000)
                             put("completed_requests", completed.get())
-                            put("host", "127.0.0.1")
+                            put("host", host)
                             put("port", port)
                         }
                     }
@@ -76,7 +96,7 @@ internal class LocalServer(
         } catch (e: Throwable) {
             if (stopSignal.count != 0L) {
                 failure = if (generateSequence(e) { it.cause }.any { it is java.net.BindException }) {
-                    "Port is unavailable. Choose a different port."
+                    "Cannot bind to ${urlHost(host)}:$port. Check the host and port."
                 } else {
                     android.util.Log.e("TFDroid", "MCP listener failed", e)
                     "Local server failed (${e.javaClass.simpleName})."
