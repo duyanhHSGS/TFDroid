@@ -7,15 +7,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.runtime.LaunchedEffect
 import chad.tfdroid.ui.Appearance
-import androidx.lifecycle.ViewModelProvider
 import chad.tfdroid.ui.ServerApp
 import chad.tfdroid.ui.TFDroidTheme
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        (application as TFDroidApplication).model.refreshCapabilities()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val model = ViewModelProvider(this)[ServerModel::class.java]
+        val model = (application as TFDroidApplication).model
         setContent {
             TFDroidTheme(model.palette, model.appearance, model.uiScale) {
                 LaunchedEffect(model.appearance) {

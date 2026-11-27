@@ -1,14 +1,12 @@
 package chad.tfdroid
 
 import android.app.Application
-import android.os.Handler
-import android.os.Looper
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.AndroidViewModel
 import chad.tfdroid.ui.Appearance
 import chad.tfdroid.ui.ThemePalette
 import chad.tfdroid.ui.UiScale
@@ -44,11 +42,29 @@ private data class ListenerAddress(val host: String, val port: Int) {
     })}:$port"
 }
 
-class ServerModel(application: Application) : AndroidViewModel(application) {
+internal data class ServerConfig(
+    val host: String, val port: Int, val authMode: AuthMode,
+    val origin: String?, val bearer: String?,
+)
+
+class ServerModel(private val application: Application) {
     private val prefs = application.getSharedPreferences("settings", 0)
-    private val handler = Handler(Looper.getMainLooper())
-    private var server: LocalServer? = null
-    private var disposed = false
+    private var pendingStart: ServerConfig? = null
+    private val registry = CapabilityRegistry(application)
+    internal var capabilityStates by mutableStateOf(registry.snapshot())
+        private set
+    internal var management by mutableStateOf(managementStatus(application))
+        private set
+
+    fun refreshCapabilities() {
+        capabilityStates = registry.snapshot()
+        management = managementStatus(application)
+    }
+
+    internal fun changeCapability(capability: Capability, enabled: Boolean) {
+        registry.setEnabled(capability, enabled)
+        refreshCapabilities()
+    }
 
     var status by mutableStateOf(ServerStatus.Stopped)
         private set
@@ -230,52 +246,64 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
     private fun log(level: LogLevel, message: String) {
         if (level.ordinal >= logLevel.ordinal) logs = (logs + LogEntry(System.currentTimeMillis(), level, message)).takeLast(200)
     }
-    private fun post(action: () -> Unit) { handler.post { if (!disposed) action() } }
-
     fun start() {
-        if (busy) return
+        if (busy || blockedReason != null) return
         val address = configuredAddress ?: return
-        if (blockedReason != null) return
         failure = null
         activeAddress = address
+        pendingStart = ServerConfig(
+            address.host, address.port, authMode,
+            if (authMode == AuthMode.None) null else normalizedOrigin,
+            if (authMode == AuthMode.None) null else savedBearer,
+        )
         status = ServerStatus.Starting
         requests = 0
         successfulRequests = 0
         notFoundRequests = 0
         startedAt = null
         log(LogLevel.Info, "Starting local MCP server.")
-        server = LocalServer(
-            getApplication<Application>(),
-            address.host,
-            address.port,
-            authMode,
-            if (authMode == AuthMode.None) null else normalizedOrigin,
-            if (authMode == AuthMode.None) null else savedBearer,
-            onReady = { post { startedAt = SystemClock.elapsedRealtime(); status = ServerStatus.Running; log(LogLevel.Info, "Listening on ${address.authority}.") } },
-            onRequest = { code -> post {
-                requests++
-                if (code == 200) successfulRequests++
-                if (code == 404) notFoundRequests++
-                log(if (code >= 400) LogLevel.Warning else LogLevel.Debug, "HTTP response: $code")
-            } },
-            onClosed = { error -> post {
-                server = null
-                activeAddress = null
-                startedAt = null
-                failure = error
-                status = if (error == null) ServerStatus.Stopped else ServerStatus.Error
-                log(if (error == null) LogLevel.Info else LogLevel.Error, error ?: "Server stopped.")
-            } },
-        ).also { it.start() }
+        try {
+            application.startForegroundService(Intent(application, McpService::class.java).setAction(McpService.START))
+        } catch (e: Exception) {
+            listenerClosed("Could not start foreground service (${e.javaClass.simpleName}).")
+        }
     }
+
+    internal fun takeStartConfig(): ServerConfig? =
+        pendingStart.takeIf { status == ServerStatus.Starting }.also { pendingStart = null }
+
+    internal fun listenerReady() {
+        if (status != ServerStatus.Starting) return
+        startedAt = SystemClock.elapsedRealtime()
+        status = ServerStatus.Running
+        log(LogLevel.Info, "Listening on ${activeAddress?.authority}.")
+    }
+
+    internal fun responseCompleted(code: Int) {
+        requests++
+        if (code == 200) successfulRequests++
+        if (code == 404) notFoundRequests++
+        log(if (code >= 400) LogLevel.Warning else LogLevel.Debug, "HTTP response: $code")
+    }
+
+    internal fun recordLog(level: LogLevel, message: String) = log(level, message)
+
+    internal fun listenerClosed(error: String?) {
+        pendingStart = null
+        activeAddress = null
+        startedAt = null
+        failure = error
+        status = if (error == null) ServerStatus.Stopped else ServerStatus.Error
+        log(if (error == null) LogLevel.Info else LogLevel.Error, error ?: "Server stopped.")
+    }
+
+    internal fun markStopping() {
+        if (busy) status = ServerStatus.Stopping
+    }
+
     fun stop() {
         if (status != ServerStatus.Running) return
-        status = ServerStatus.Stopping
-        server?.stop()
-    }
-    override fun onCleared() {
-        disposed = true
-        server?.stop()
-        super.onCleared()
+        markStopping()
+        application.startService(Intent(application, McpService::class.java).setAction(McpService.STOP))
     }
 }

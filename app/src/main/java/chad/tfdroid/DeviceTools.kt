@@ -8,6 +8,7 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
@@ -17,30 +18,46 @@ import io.modelcontextprotocol.kotlin.sdk.types.TextContent
 import io.modelcontextprotocol.kotlin.sdk.types.ToolAnnotations
 import kotlinx.serialization.json.*
 
-internal fun createDeviceMcpServer(context: Context, status: () -> JsonObject): Server {
+internal fun createDeviceMcpServer(
+    context: Context,
+    log: (LogLevel, String) -> Unit,
+    status: () -> JsonObject,
+): Server {
+    val registry = CapabilityRegistry(context)
     val server = Server(
         serverInfo = Implementation(name = "TFDroid", version = "0.1.0-dev"),
         options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
     )
-    fun register(name: String, description: String, read: () -> JsonObject) {
+    fun register(name: String, description: String, capability: Capability, read: () -> JsonObject) {
         server.addTool(
             name = name,
             description = description,
             toolAnnotations = ToolAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false),
         ) { request ->
-            if (!request.arguments.isNullOrEmpty()) {
-                CallToolResult(content = listOf(TextContent("This tool takes no arguments.")), isError = true)
-            } else {
-                try {
+            val started = SystemClock.elapsedRealtime()
+            log(LogLevel.Info, "Calling $name")
+            val result = when {
+                !request.arguments.isNullOrEmpty() ->
+                    CallToolResult(content = listOf(TextContent("This tool takes no arguments.")), isError = true)
+                !registry.state(capability).available ->
+                    CallToolResult(content = listOf(TextContent("Capability unavailable or disabled.")), isError = true)
+                else -> try {
                     val value = read()
                     CallToolResult(content = listOf(TextContent(value.toString())), structuredContent = value)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    log(LogLevel.Info, "$name cancelled")
+                    throw e
                 } catch (e: Exception) {
                     CallToolResult(content = listOf(TextContent("Device information unavailable (${e.javaClass.simpleName}).")), isError = true)
                 }
             }
+            val elapsed = SystemClock.elapsedRealtime() - started
+            val failed = result.isError == true
+            log(if (failed) LogLevel.Warning else LogLevel.Info, "$name ${if (failed) "failed" else "completed"} · $elapsed ms")
+            result
         }
     }
-    register("get_battery", "Read battery percentage, charging status and temperature in Celsius.") {
+    register("get_battery", "Read battery percentage, charging status and temperature in Celsius.", Capability.Battery) {
         val battery = checkNotNull(context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
@@ -62,7 +79,7 @@ internal fun createDeviceMcpServer(context: Context, status: () -> JsonObject): 
             put("temperature_celsius", if (battery.hasExtra(BatteryManager.EXTRA_TEMPERATURE)) JsonPrimitive(battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0) else JsonNull)
         }
     }
-    register("get_device_info", "Read non-unique Android device model and operating system information.") {
+    register("get_device_info", "Read non-unique Android device model and operating system information.", Capability.Device) {
         buildJsonObject {
             put("manufacturer", Build.MANUFACTURER)
             put("model", Build.MODEL)
@@ -70,8 +87,8 @@ internal fun createDeviceMcpServer(context: Context, status: () -> JsonObject): 
             put("api_level", Build.VERSION.SDK_INT)
         }
     }
-    register("get_server_status", "Read listener status, uptime and completed HTTP response count.", status)
-    register("get_available_sensors", "List installed Android sensor types, names and vendors without collecting sensor readings.") {
+    register("get_server_status", "Read listener status, uptime and completed HTTP response count.", Capability.Diagnostics, status)
+    register("get_available_sensors", "List installed Android sensor types, names and vendors without collecting sensor readings.", Capability.Sensors) {
         val manager = checkNotNull(context.getSystemService(SensorManager::class.java))
         val sensors = manager.getSensorList(Sensor.TYPE_ALL)
         buildJsonObject {
@@ -87,7 +104,7 @@ internal fun createDeviceMcpServer(context: Context, status: () -> JsonObject): 
             }
         }
     }
-    register("get_memory_info", "Read total and available device RAM in bytes and low-memory status.") {
+    register("get_memory_info", "Read total and available device RAM in bytes and low-memory status.", Capability.Device) {
         val manager = checkNotNull(context.getSystemService(ActivityManager::class.java))
         val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
         buildJsonObject {
@@ -95,6 +112,10 @@ internal fun createDeviceMcpServer(context: Context, status: () -> JsonObject): 
             put("available_bytes", memory.availMem)
             put("low_memory", memory.lowMemory)
         }
+    }
+    register("get_capabilities", "Read tool-family availability, local enablement, permissions and access requirements.", Capability.Diagnostics, registry::json)
+    register("get_device_management_status", "Read whether TFDroid is Device Owner, Profile Owner or active device admin. Does not change policies.", Capability.Policy) {
+        managementStatus(context).json()
     }
     return server
 }

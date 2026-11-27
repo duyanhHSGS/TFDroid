@@ -30,6 +30,7 @@ internal class LocalServer(
     private val bearer: String?,
     private val onReady: () -> Unit,
     private val onRequest: (Int) -> Unit,
+    private val onToolLog: (LogLevel, String) -> Unit,
     private val onClosed: (String?) -> Unit,
 ) {
     private val stopSignal = CountDownLatch(1)
@@ -91,7 +92,7 @@ internal class LocalServer(
                         allowedHosts = hosts,
                         allowedOrigins = origins,
                     ) {
-                        createDeviceMcpServer(context) {
+                        createDeviceMcpServer(context, onToolLog) {
                             buildJsonObject {
                                 put("status", if (stopSignal.count == 0L) "stopping" else "running")
                                 put("uptime_seconds", (SystemClock.elapsedRealtime() - started.get()).coerceAtLeast(0) / 1000)

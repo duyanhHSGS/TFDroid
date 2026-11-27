@@ -5,6 +5,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.Manifest
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +44,7 @@ import chad.tfdroid.R
 private enum class Tab(val title: String, val icon: Int) {
     Server("Server", R.drawable.ic_server),
     Config("Config", R.drawable.ic_tune),
+    Tools("Tools", R.drawable.ic_shield),
     Logs("Logs", R.drawable.ic_terminal),
     Settings("Settings", R.drawable.ic_palette)
 }
@@ -99,6 +107,7 @@ fun ServerApp(model: ServerModel) {
                                 when (tab) {
                                     Tab.Server -> ServerScreen(model) { tabName = Tab.Config.name }
                                     Tab.Config -> ConfigScreen(model)
+                                    Tab.Tools -> CapabilitiesScreen(model)
                                     Tab.Logs -> Unit
                                     Tab.Settings -> SettingsScreen(model)
                                 }
@@ -242,6 +251,7 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         HorizontalDivider()
         Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
         Text("Authentication: ${model.authMode.label}", style = MaterialTheme.typography.bodyLarge)
+        Note("Management: ${model.management.label}")
         model.oauthEndpoint?.let { url ->
             Note("Bearer OAuth")
             Text(url, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
@@ -428,6 +438,111 @@ private fun ConfigScreen(model: ServerModel) {
             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium).padding(d.spacing))
         CopyButton("Copy arguments", model.arguments)
         Note("Configuration summary. Credentials are excluded.")
+    }
+}
+
+@Composable
+private fun CapabilitiesScreen(model: ServerModel) {
+    val context = LocalContext.current
+    val d = UiDimensions
+    var permissionRevision by remember { mutableIntStateOf(0) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permissionRevision++
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionRevision++
+        model.refreshCapabilities()
+    }
+    val adminLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        permissionRevision++
+        model.refreshCapabilities()
+    }
+    // Observe refreshed capability snapshots after system permission screens return.
+    val states = model.capabilityStates
+    val permissionRows = remember(permissionRevision, states) {
+        RuntimePermission.entries.map { Triple(it, it.status(context), it.needsRequest(context)) }
+    }
+    val pending = permissionRows.filter { it.third }.flatMap { it.first.permissions }.distinct()
+    Text("Capabilities", style = MaterialTheme.typography.headlineSmall)
+    Panel("Device administration", R.drawable.ic_shield) {
+        Text(model.management.label, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+        Note("Device Owner: ${if (model.management.deviceOwner) "Active" else "Inactive"}")
+        Note("Profile Owner: ${if (model.management.profileOwner) "Active" else "Inactive"}")
+        Note("Device admin: ${if (model.management.adminActive) "Active" else "Inactive"}")
+        Note("Policy access: Status only")
+        if (!model.management.adminActive) {
+            OutlinedButton(onClick = { adminLauncher.launch(deviceAdminActivationIntent(context)) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+                Text("Activate device admin")
+            }
+        }
+        OutlinedButton(onClick = { permissionRevision++; model.refreshCapabilities() }, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+            Text("Refresh status")
+        }
+    }
+    Panel("Permissions", R.drawable.ic_tune) {
+        permissionRows.forEach { (group, status, needsRequest) ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                Column(Modifier.weight(1f)) {
+                    Text(group.label, style = MaterialTheme.typography.titleMedium)
+                    Note(status)
+                }
+                if (needsRequest) {
+                    OutlinedButton(onClick = { permissionLauncher.launch(group.permissions.toTypedArray()) },
+                        modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
+                } else if (group == RuntimePermission.Bluetooth && status == "Location needed for scanning") {
+                    OutlinedButton(onClick = { permissionLauncher.launch(RuntimePermission.Location.permissions.toTypedArray()) },
+                        modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            Button(onClick = { permissionLauncher.launch(pending.toTypedArray()) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+                Text("Request permissions")
+            }
+        }
+        HorizontalDivider()
+        for ((label, names) in listOf(
+            "Internet" to listOf(Manifest.permission.INTERNET),
+            "Network and Wi-Fi" to listOf(Manifest.permission.ACCESS_NETWORK_STATE, Manifest.permission.ACCESS_WIFI_STATE),
+            "Vibration" to listOf(Manifest.permission.VIBRATE),
+            "Audio controls" to listOf(Manifest.permission.MODIFY_AUDIO_SETTINGS),
+        )) {
+            Note("$label: ${if (names.all { permissionGranted(context, it) }) "Granted" else "Not granted"}")
+        }
+        OutlinedButton(onClick = {
+            adminLauncher.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+        }, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("App permissions") }
+    }
+    Panel("Tool families", R.drawable.ic_network) {
+        Note("${states.count { it.available }} of ${states.size} available")
+        states.forEachIndexed { index, state ->
+            if (index > 0) HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.compact)) {
+                    Text(state.capability.label, style = MaterialTheme.typography.titleMedium)
+                    Text(state.status, style = MaterialTheme.typography.bodyMedium,
+                        color = if (state.available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
+                    if (state.capability.access != "Standard") Note(state.capability.access)
+                }
+                if (state.capability.selectable) {
+                    Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
+                        enabled = state.hardwareAvailable != false)
+                } else {
+                    Icon(painterResource(if (state.available) R.drawable.ic_shield else R.drawable.ic_expand),
+                        contentDescription = state.status, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(d.navIcon))
+                }
+            }
+        }
     }
 }
 
