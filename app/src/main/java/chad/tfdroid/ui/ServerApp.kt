@@ -241,7 +241,17 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         CopyButton("Copy link", model.endpoint.orEmpty(), running)
         HorizontalDivider()
         Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
-        Text("OAuth: ${if (model.oauth) "Enabled" else "Disabled"}", style = MaterialTheme.typography.bodyLarge)
+        Text("Authentication: ${model.authMode.label}", style = MaterialTheme.typography.bodyLarge)
+        model.oauthEndpoint?.let { url ->
+            Note("Bearer OAuth")
+            Text(url, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
+            CopyButton("Copy OAuth link", url, running)
+        }
+        if (model.authMode == AuthMode.Both) model.normalizedOrigin?.let { origin ->
+            Note("No auth")
+            Text("$origin/mcp", style = MaterialTheme.typography.bodyLarge, color = colors.primary)
+            CopyButton("Copy no-auth link", "$origin/mcp", running)
+        }
         Note("MCP over Streamable HTTP")
         model.activeListener?.let { Note("Listener: $it") }
         if (model.pendingAddressChange) Note("Address changes apply on next start.")
@@ -370,18 +380,29 @@ private fun ConfigScreen(model: ServerModel) {
             Note("Provider URLs and credentials are kept in memory only.")
         }
     }
-    ExpandablePanel("Authentication", if (model.oauth) "OAuth enabled" else "OAuth disabled", R.drawable.ic_shield, initiallyOpen = model.oauth) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("OAuth mode", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Switch(checked = model.oauth, onCheckedChange = model::changeOAuth, enabled = editable)
-        }
-        if (model.oauth) {
-            Note("OAuth unavailable.")
-            SecretField("Bearer OAuth code", model.bearer, editable, model::changeBearer)
-            Text("${model.bearer.length} characters", style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = model::generateBearer, enabled = editable, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Generate random bearer") }
+    ExpandablePanel("Authentication", model.authMode.label, R.drawable.ic_shield, initiallyOpen = model.authMode != AuthMode.None) {
+        Selector("Authentication mode", AuthMode.entries, model.authMode, editable, { it.label }, model::changeAuthMode)
+        if (model.authMode != AuthMode.None) {
+            OutlinedTextField(
+                value = model.publicOrigin, onValueChange = model::changePublicOrigin,
+                label = { Text("Public HTTPS origin") }, singleLine = true,
+                enabled = editable, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                isError = model.publicOrigin.isNotEmpty() && model.normalizedOrigin == null,
+            )
+            SecretField("Bearer token", model.bearer, editable, model::changeBearer)
+            Note("${model.bearer.length} characters · ${if (model.bearerSaved && model.bearerValid) "Saved" else "Not saved"}")
+            model.credentialError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            Button(onClick = model::generateBearer, enabled = editable, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+                Text("Generate bearer")
+            }
+            OutlinedButton(onClick = model::saveBearer, enabled = editable && model.bearerValid && !model.bearerSaved,
+                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Save bearer") }
             CopyButton("Copy bearer", model.bearer, model.bearer.isNotEmpty(), sensitive = true)
-            Note("Generated locally using secure randomness. Kept in memory only.")
+            Note("Bearer lifetime: Permanent")
+            Note("OAuth lifetime: 10 years")
+            model.oauthEndpoint?.let { Note("OAuth: $it") }
+            if (model.authMode == AuthMode.Both) model.normalizedOrigin?.let { Note("No auth: $it/mcp") }
         }
     }
     ExpandablePanel("Server arguments", "${model.host} · Port ${model.port}", R.drawable.ic_tune) {

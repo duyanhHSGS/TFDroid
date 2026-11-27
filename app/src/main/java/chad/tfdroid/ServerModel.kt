@@ -63,10 +63,21 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         private set
     var logLevel by mutableStateOf(readEnum("level", LogLevel.Info))
         private set
-    var oauth by mutableStateOf(prefs.getBoolean("oauth", false))
+    var authMode by mutableStateOf(readEnum("authMode", if (prefs.getBoolean("oauth", false)) AuthMode.OAuth else AuthMode.None))
         private set
-    var bearer by mutableStateOf("")
+    var publicOrigin by mutableStateOf(prefs.getString("publicOrigin", "") ?: "")
         private set
+    private val credentials = CredentialStore(application)
+    private val initialBearer = runCatching { credentials.read("bearer") }
+    private var savedBearer by mutableStateOf(initialBearer.getOrDefault(""))
+    var bearer by mutableStateOf(savedBearer)
+        private set
+    var credentialError by mutableStateOf(if (initialBearer.isFailure) "Could not load bearer." else null)
+        private set
+    val bearerSaved: Boolean get() = bearer == savedBearer && credentialError == null
+    val bearerValid: Boolean get() = bearer.length in 32..256 && bearer.matches(Regex("[A-Za-z0-9._~+/-]+=*"))
+    val normalizedOrigin: String? get() = httpsOrigin(publicOrigin)
+    val oauthEndpoint: String? get() = authMode.protectedPath?.let { path -> normalizedOrigin?.plus(path) }
     var appearance by mutableStateOf(readEnum("appearance", Appearance.Dark))
         private set
     var palette by mutableStateOf(readEnum("palette", ThemePalette.Lagoon))
@@ -119,10 +130,12 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         hostName == null -> "Enter a valid host address."
         portNumber == null -> "Enter a port from 1024 to 65535."
         forwarding != Forwarding.Local -> "${forwarding.label} forwarding is unavailable."
-        oauth -> "OAuth unavailable. Disable OAuth to start the local server."
+        authMode != AuthMode.None && normalizedOrigin == null -> "Enter a public HTTPS origin."
+        authMode != AuthMode.None && !bearerValid -> "Enter a bearer of at least 32 characters."
+        authMode != AuthMode.None && !bearerSaved -> "Save the bearer."
         else -> null
     }
-    val arguments: String get() = "--host $host\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--oauth ${if (oauth) "on" else "off"}\n--log-level ${logLevel.name.lowercase()}"
+    val arguments: String get() = "--host $host\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--auth ${authMode.name.lowercase()}\n--log-level ${logLevel.name.lowercase()}"
 
     fun changeForwarding(value: Forwarding) { if (!busy) { forwarding = value; prefs.edit().putString("forwarding", value.name).apply() } }
     fun changeHost(value: String) {
@@ -143,13 +156,43 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
         if (status == ServerStatus.Error) { status = ServerStatus.Stopped; failure = null }
     }
     fun changeLevel(value: LogLevel) { if (!busy) { logLevel = value; prefs.edit().putString("level", value.name).apply() } }
-    fun changeOAuth(value: Boolean) { if (!busy) { oauth = value; prefs.edit().putBoolean("oauth", value).apply() } }
-    fun changeBearer(value: String) { if (!busy && value.length <= 256) bearer = value }
+    fun changeAuthMode(value: AuthMode) {
+        if (!busy) {
+            authMode = value
+            clearAddressError()
+            prefs.edit().putString("authMode", value.name).remove("oauth").apply()
+        }
+    }
+    fun changePublicOrigin(value: String) {
+        if (!busy && value.length <= 512 && value.none(Char::isISOControl)) {
+            publicOrigin = value
+            clearAddressError()
+            prefs.edit().putString("publicOrigin", value).apply()
+        }
+    }
+    fun changeBearer(value: String) {
+        if (!busy && value.length <= 256 && value.none(Char::isISOControl)) {
+            bearer = value
+            clearAddressError()
+        }
+    }
+    fun saveBearer() {
+        if (busy || !bearerValid) return
+        try {
+            credentials.write("bearer", bearer)
+            savedBearer = bearer
+            credentialError = null
+            clearAddressError()
+        } catch (_: Exception) {
+            credentialError = "Could not save bearer."
+        }
+    }
     fun generateBearer() {
         if (!busy) {
             val bytes = ByteArray(64)
             SecureRandom().nextBytes(bytes)
             bearer = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+            saveBearer()
         }
     }
     fun changeProviderUrl(value: String) {
@@ -205,6 +248,9 @@ class ServerModel(application: Application) : AndroidViewModel(application) {
             getApplication<Application>(),
             address.host,
             address.port,
+            authMode,
+            if (authMode == AuthMode.None) null else normalizedOrigin,
+            if (authMode == AuthMode.None) null else savedBearer,
             onReady = { post { startedAt = SystemClock.elapsedRealtime(); status = ServerStatus.Running; log(LogLevel.Info, "Listening on ${address.authority}.") } },
             onRequest = { code -> post {
                 requests++

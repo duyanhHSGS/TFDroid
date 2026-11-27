@@ -11,6 +11,8 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import io.ktor.server.routing.route
+import java.net.URI
 import io.modelcontextprotocol.kotlin.sdk.server.mcpStreamableHttp
 import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
@@ -23,6 +25,9 @@ internal class LocalServer(
     private val context: Context,
     private val host: String,
     private val port: Int,
+    private val authMode: AuthMode,
+    private val publicOrigin: String?,
+    private val bearer: String?,
     private val onReady: () -> Unit,
     private val onRequest: (Int) -> Unit,
     private val onClosed: (String?) -> Unit,
@@ -54,7 +59,13 @@ internal class LocalServer(
     private fun serve() {
         var failure: String? = null
         try {
-            val hosts = allowedHosts()
+            val hosts = (allowedHosts() + listOfNotNull(publicOrigin?.let { URI(it).host })).distinct()
+            val origins = (hosts.map { "http://$it" } + listOfNotNull(publicOrigin)).distinct()
+            val mcpPath = if (authMode == AuthMode.Both) "/mcp/{access?}" else "/mcp"
+            val protectedPath = authMode.protectedPath
+            val auth = protectedPath?.let {
+                BearerOAuth(requireNotNull(bearer), requireNotNull(publicOrigin), it, hosts)
+            }
             val engine = embeddedServer(CIO, host = host, port = port) {
                 install(createApplicationPlugin("ResponseMetrics") {
                     on(ResponseSent) { call ->
@@ -68,22 +79,28 @@ internal class LocalServer(
                         call.respondText("""{"status":"ok","mode":"local-test"}""", ContentType.Application.Json)
                     }
                 }
-                mcpStreamableHttp(
-                    path = "/mcp",
-                    enableDnsRebindingProtection = true,
-                    allowedHosts = hosts,
-                    allowedOrigins = hosts.map { "http://$it" },
-                ) {
-                    createDeviceMcpServer(context) {
-                        buildJsonObject {
-                            put("status", if (stopSignal.count == 0L) "stopping" else "running")
-                            put("uptime_seconds", (SystemClock.elapsedRealtime() - started.get()).coerceAtLeast(0) / 1000)
-                            put("completed_requests", completed.get())
-                            put("host", host)
-                            put("port", port)
-                        }
+                if (auth != null) {
+                    routing {
+                        auth.routes(this)
+                        route(mcpPath) { with(auth) { protectMcp(authMode == AuthMode.Both) } }
                     }
                 }
+                mcpStreamableHttp(
+                        path = mcpPath,
+                        enableDnsRebindingProtection = true,
+                        allowedHosts = hosts,
+                        allowedOrigins = origins,
+                    ) {
+                        createDeviceMcpServer(context) {
+                            buildJsonObject {
+                                put("status", if (stopSignal.count == 0L) "stopping" else "running")
+                                put("uptime_seconds", (SystemClock.elapsedRealtime() - started.get()).coerceAtLeast(0) / 1000)
+                                put("completed_requests", completed.get())
+                                put("host", host)
+                                put("port", port)
+                            }
+                        }
+                    }
             }
             try {
                 engine.start(wait = false)
