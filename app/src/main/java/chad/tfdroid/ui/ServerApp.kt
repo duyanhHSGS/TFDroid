@@ -144,23 +144,6 @@ fun ServerApp(model: ServerModel) {
 }
 
 @Composable
-private fun Panel(title: String, icon: Int, content: @Composable ColumnScope.() -> Unit) {
-    val d = UiDimensions
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(Modifier.padding(d.padding), verticalArrangement = Arrangement.spacedBy(d.spacing)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(d.icon))
-                Text(title, style = MaterialTheme.typography.titleLarge)
-            }
-            content()
-        }
-    }
-}
-
-@Composable
 private fun Note(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -195,36 +178,8 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
             delay(1000)
         }
     }
-    val uptime = if (started == null) "—" else String.format(Locale.ROOT, "%02d:%02d:%02d", elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
-    Panel("Server status", R.drawable.ic_server) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-            Box(Modifier.size(d.compact).background(
-                when (model.status) {
-                    ServerStatus.Running -> colors.secondary
-                    ServerStatus.Error -> colors.error
-                    ServerStatus.Starting, ServerStatus.Stopping -> colors.tertiary
-                    else -> colors.onSurfaceVariant
-                }, MaterialTheme.shapes.small))
-            Text(model.status.label, style = MaterialTheme.typography.headlineMedium,
-                color = if (running) colors.secondary else colors.onSurface)
-        }
-        model.failure?.let {
-            Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
-        }
-        if (!model.busy) model.blockedReason?.let { Note(it) }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            if (maxWidth >= d.paletteGridWidth) {
-                Row(horizontalArrangement = Arrangement.spacedBy(d.compact)) {
-                    Metric("Uptime", uptime, Modifier.weight(1f))
-                    Metric("Requests", model.requests.toString(), Modifier.weight(1f))
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(d.compact)) {
-                    Metric("Uptime", uptime, Modifier.fillMaxWidth())
-                    Metric("Requests", model.requests.toString(), Modifier.fillMaxWidth())
-                }
-            }
-        }
+    val uptime = if (started == null) "-" else String.format(Locale.ROOT, "%02d:%02d:%02d", elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
+    ExpandablePanel("Server status", model.status.label, R.drawable.ic_server, initiallyOpen = true, footer = {
         Button(
             onClick = { if (running) model.stop() else model.start() },
             enabled = running || (!model.busy && model.blockedReason == null),
@@ -242,8 +197,40 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
                 else -> "Start server"
             })
         }
+    }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+            Box(Modifier.size(d.compact).background(
+                when (model.status) {
+                    ServerStatus.Running -> colors.secondary
+                    ServerStatus.Error -> colors.error
+                    ServerStatus.Starting, ServerStatus.Stopping -> colors.tertiary
+                    else -> colors.onSurfaceVariant
+                }, MaterialTheme.shapes.small))
+            Text(model.status.label, style = MaterialTheme.typography.headlineMedium,
+                color = if (running) colors.secondary else colors.onSurface)
+        }
+        model.failure?.let {
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
+        }
+        if (!model.busy) model.blockedReason?.let { Note(it) }
+        ExpandablePanel("Runtime metrics", "$uptime - ${model.requests} requests", R.drawable.ic_chart, initiallyOpen = true) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth >= d.paletteGridWidth) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(d.compact)) {
+                        Metric("Uptime", uptime, Modifier.weight(1f))
+                        Metric("Requests", model.requests.toString(), Modifier.weight(1f))
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(d.compact)) {
+                        Metric("Uptime", uptime, Modifier.fillMaxWidth())
+                        Metric("Requests", model.requests.toString(), Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
     }
-    Panel("Connection", R.drawable.ic_link) {
+    ExpandablePanel("Connection", model.endpoint ?: "Endpoint inactive", R.drawable.ic_link, initiallyOpen = true) {
         Note(if (running) "Local endpoint" else "Endpoint inactive")
         Text(if (model.forwarding == Forwarding.Local) model.endpoint ?: "Invalid host or port" else "No active endpoint",
             style = MaterialTheme.typography.bodyLarge, color = colors.primary)
@@ -268,7 +255,7 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         model.healthEndpoint?.let { Note("Health: $it") }
         OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Edit configuration") }
     }
-    if (model.developerMode) Panel("Runtime diagnostics", R.drawable.ic_chart) {
+    if (model.developerMode) ExpandablePanel("Runtime diagnostics", "${model.requests} responses", R.drawable.ic_chart) {
         Text("HTTP 200: ${model.successfulRequests}")
         Text("HTTP 404: ${model.notFoundRequests}")
         Text("Other responses: ${model.requests - model.successfulRequests - model.notFoundRequests}")
@@ -291,14 +278,22 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun ExpandablePanel(title: String, summary: String, icon: Int, initiallyOpen: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    var open by rememberSaveable { mutableStateOf(initiallyOpen) }
+private fun ExpandablePanel(
+    title: String, summary: String, icon: Int, initiallyOpen: Boolean = false,
+    expanded: Boolean? = null, onExpand: (() -> Unit)? = null,
+    headerAction: (@Composable () -> Unit)? = null,
+    footer: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var localOpen by rememberSaveable { mutableStateOf(initiallyOpen) }
+    val open = expanded ?: localOpen
+    val toggle = onExpand ?: { localOpen = !localOpen }
     val d = UiDimensions
     val colors = MaterialTheme.colorScheme
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = colors.surface)) {
         Row(
             Modifier.fillMaxWidth().semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
-                .clickable { open = !open }.padding(d.padding),
+                .clickable(onClick = toggle).padding(d.padding),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing),
         ) {
             Icon(painterResource(icon), null, tint = colors.primary, modifier = Modifier.size(d.icon))
@@ -306,10 +301,13 @@ private fun ExpandablePanel(title: String, summary: String, icon: Int, initially
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 Note(summary)
             }
+            headerAction?.invoke()
             Icon(painterResource(if (open) R.drawable.ic_collapse else R.drawable.ic_expand), null, tint = colors.onSurfaceVariant)
         }
         if (open) Column(Modifier.padding(start = d.padding, end = d.padding, bottom = d.padding),
             verticalArrangement = Arrangement.spacedBy(d.spacing), content = content)
+        if (footer != null) Column(Modifier.padding(start = d.padding, end = d.padding, bottom = d.padding),
+            verticalArrangement = Arrangement.spacedBy(d.spacing), content = footer)
     }
 }
 
@@ -401,7 +399,7 @@ private fun ConfigScreen(model: ServerModel) {
         if (model.authMode != AuthMode.None) {
             model.localOrigin?.let { Note("OAuth origin: $it") }
             SecretField("Bearer token", model.bearer, editable, model::changeBearer)
-            Note("${model.bearer.length} characters · ${if (model.bearerSaved && model.bearerValid) "Saved" else "Not saved"}")
+            Note("${model.bearer.length} characters - ${if (model.bearerSaved && model.bearerValid) "Saved" else "Not saved"}")
             model.credentialError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             Button(onClick = model::generateBearer, enabled = editable, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
                 Text("Generate bearer")
@@ -415,7 +413,7 @@ private fun ConfigScreen(model: ServerModel) {
             if (model.authMode == AuthMode.Both) model.localOrigin?.let { Note("No auth: $it/mcp") }
         }
     }
-    ExpandablePanel("Server arguments", "${model.host} · Port ${model.port}", R.drawable.ic_tune) {
+    ExpandablePanel("Listener", "${model.host} - Port ${model.port}", R.drawable.ic_tune) {
         OutlinedTextField(
             value = model.host, onValueChange = model::changeHost, label = { Text("Host") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
@@ -428,12 +426,13 @@ private fun ConfigScreen(model: ServerModel) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
             isError = model.portNumber == null,
             modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
-            supportingText = if (model.portNumber == null) { { Text("Enter 1024–65535.") } } else null
+            supportingText = if (model.portNumber == null) { { Text("Enter 1024-65535.") } } else null
         )
         Selector("Log level", LogLevel.entries, model.logLevel, editable, { it.label }, model::changeLevel)
         model.configuredEndpoint?.let { Note("Endpoint: $it") }
         if (model.pendingAddressChange) Note("Address changes apply on next start.")
-        Text("Generated arguments", style = MaterialTheme.typography.titleMedium)
+    }
+    ExpandablePanel("Server arguments", model.logLevel.label, R.drawable.ic_terminal) {
         Text(model.arguments, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium).padding(d.spacing))
         CopyButton("Copy arguments", model.arguments)
@@ -468,8 +467,87 @@ private fun CapabilitiesScreen(model: ServerModel) {
         RuntimePermission.entries.map { Triple(it, it.status(context), it.needsRequest(context)) }
     }
     val pending = permissionRows.filter { it.third }.flatMap { it.first.permissions }.distinct()
+    val implemented = states.filter { it.capability.implemented }
+    val unavailable = states.filterNot { it.capability.implemented }
+    val shell = implemented.first { it.capability == Capability.Shell }
+    val others = implemented.filterNot { it.capability == Capability.Shell }
+    val available = implemented.filter { it.available }
+    val keys = listOf("shell", "execution", "privilege", "advanced", "identity",
+        "other", "admin", "permissions", "runtime", "standard", "unavailable") +
+        states.filterNot { it.capability == Capability.Shell }.map { it.capability.name }
+    var opened by rememberSaveable { mutableStateOf(arrayListOf("shell")) }
+    var query by rememberSaveable { mutableStateOf("") }
+    fun toggle(id: String) {
+        opened = ArrayList(if (id in opened) opened.filterNot { it == id } else opened + id)
+    }
     Text("Capabilities", style = MaterialTheme.typography.headlineSmall)
-    Panel("Device administration", R.drawable.ic_shield) {
+    Note("${available.size} of ${implemented.size} families / ${available.sumOf { it.toolNames.size }} of ${implemented.sumOf { it.toolNames.size }} tools enabled")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.compact)) {
+        OutlinedButton(onClick = { opened = ArrayList(keys) }, modifier = Modifier.weight(1f)) {
+            Text("Expand all")
+        }
+        OutlinedButton(onClick = { opened = arrayListOf() }, modifier = Modifier.weight(1f)) {
+            Text("Collapse all")
+        }
+    }
+    ExpandablePanel("Application shell", "${shell.status} - MTN", R.drawable.ic_terminal,
+        expanded = "shell" in opened, onExpand = { toggle("shell") },
+        headerAction = { CapabilitySwitch(shell, model) }) {
+        Text("run_terminal", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Note("Native Android - /system/bin/sh")
+        ExpandablePanel("Execution", "Native Android", R.drawable.ic_terminal,
+            expanded = "execution" in opened, onExpand = { toggle("execution") }) {
+            Note("Backend: Native Android")
+            OutlinedTextField(value = "/system/bin/sh", onValueChange = {}, readOnly = true,
+                label = { Text("Interpreter") }, modifier = Modifier.fillMaxWidth())
+        }
+        ExpandablePanel("Privilege", "MTN - Application sandbox", R.drawable.ic_shield,
+            expanded = "privilege" in opened, onExpand = { toggle("privilege") }) {
+            for ((label, supported) in listOf("MTN - Application" to true, "HTN - System shell" to false, "CHAD - Root" to false)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = supported, onClick = null, enabled = supported)
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Note(if (supported) "Available" else "Unavailable")
+                    }
+                }
+            }
+            Note("Management: ${model.management.label}")
+        }
+        ExpandablePanel("Advanced", "30s - 64 KiB per stream", R.drawable.ic_tune,
+            expanded = "advanced" in opened, onExpand = { toggle("advanced") }) {
+            Note("Default timeout: 30 seconds")
+            Note("Timeout range: 1-60 seconds")
+            Note("Working directory: ${context.filesDir.absolutePath}")
+            Note("Output limit: 64 KiB per stream")
+            Note("Concurrent commands: 1")
+            Note("Authentication: Bearer OAuth only")
+        }
+        ExpandablePanel("Runtime identity", "UID ${android.os.Process.myUid()}", R.drawable.ic_shield,
+            expanded = "identity" in opened, onExpand = { toggle("identity") }) {
+            Note("Application UID: ${android.os.Process.myUid()}")
+            Note("Android API: ${Build.VERSION.SDK_INT}")
+            Note("Execution: App sandbox")
+            Note("Root backend: Unavailable")
+            Note("ADB backend: Unavailable")
+        }
+    }
+    ExpandablePanel("Other tool families", "${others.count { it.available }} of ${others.size} enabled", R.drawable.ic_network,
+        expanded = "other" in opened, onExpand = { toggle("other") }) {
+        others.forEach { state ->
+            key(state.capability.name) {
+                ExpandablePanel(state.capability.label, "${state.status} - ${state.toolNames.size} tools",
+                    capabilityIcon(state.capability), expanded = state.capability.name in opened,
+                    onExpand = { toggle(state.capability.name) }, headerAction = { CapabilitySwitch(state, model) }) {
+                    state.toolNames.forEach { Note(it) }
+                    Note("Access: ${state.capability.access}")
+                    if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
+                }
+            }
+        }
+    }
+    ExpandablePanel("Device administration", model.management.label, R.drawable.ic_shield,
+        expanded = "admin" in opened, onExpand = { toggle("admin") }) {
         Text(model.management.label, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
         Note("Device Owner: ${if (model.management.deviceOwner) "Active" else "Inactive"}")
         Note("Profile Owner: ${if (model.management.profileOwner) "Active" else "Inactive"}")
@@ -485,76 +563,80 @@ private fun CapabilitiesScreen(model: ServerModel) {
             Text("Refresh status")
         }
     }
-    Panel("Permissions", R.drawable.ic_tune) {
-        permissionRows.forEach { (group, status, needsRequest) ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                Column(Modifier.weight(1f)) {
-                    Text(group.label, style = MaterialTheme.typography.titleMedium)
-                    Note(status)
+    ExpandablePanel("Permissions", "Runtime and standard access", R.drawable.ic_tune,
+        expanded = "permissions" in opened, onExpand = { toggle("permissions") }) {
+        ExpandablePanel("Runtime permissions", "${permissionRows.size} groups", R.drawable.ic_shield,
+            expanded = "runtime" in opened, onExpand = { toggle("runtime") }) {
+            permissionRows.forEach { (group, status, needsRequest) ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(group.label, style = MaterialTheme.typography.titleMedium)
+                        Note(status)
+                    }
+                    if (needsRequest) {
+                        OutlinedButton(onClick = { permissionLauncher.launch(group.permissions.toTypedArray()) },
+                            modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
+                    } else if (group == RuntimePermission.Bluetooth && status == "Location needed for scanning") {
+                        OutlinedButton(onClick = { permissionLauncher.launch(RuntimePermission.Location.permissions.toTypedArray()) },
+                            modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
+                    }
                 }
-                if (needsRequest) {
-                    OutlinedButton(onClick = { permissionLauncher.launch(group.permissions.toTypedArray()) },
-                        modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
-                } else if (group == RuntimePermission.Bluetooth && status == "Location needed for scanning") {
-                    OutlinedButton(onClick = { permissionLauncher.launch(RuntimePermission.Location.permissions.toTypedArray()) },
-                        modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
+            }
+            if (pending.isNotEmpty()) {
+                Button(onClick = { permissionLauncher.launch(pending.toTypedArray()) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+                    Text("Request permissions")
                 }
             }
         }
-        if (pending.isNotEmpty()) {
-            Button(onClick = { permissionLauncher.launch(pending.toTypedArray()) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
-                Text("Request permissions")
+        ExpandablePanel("Standard permissions", "4 groups", R.drawable.ic_tune,
+            expanded = "standard" in opened, onExpand = { toggle("standard") }) {
+            for ((label, names) in listOf(
+                "Internet" to listOf(Manifest.permission.INTERNET),
+                "Network and Wi-Fi" to listOf(Manifest.permission.ACCESS_NETWORK_STATE, Manifest.permission.ACCESS_WIFI_STATE),
+                "Vibration" to listOf(Manifest.permission.VIBRATE),
+                "Audio controls" to listOf(Manifest.permission.MODIFY_AUDIO_SETTINGS),
+            )) {
+                Note("$label: ${if (names.all { permissionGranted(context, it) }) "Granted" else "Not granted"}")
             }
-        }
-        HorizontalDivider()
-        for ((label, names) in listOf(
-            "Internet" to listOf(Manifest.permission.INTERNET),
-            "Network and Wi-Fi" to listOf(Manifest.permission.ACCESS_NETWORK_STATE, Manifest.permission.ACCESS_WIFI_STATE),
-            "Vibration" to listOf(Manifest.permission.VIBRATE),
-            "Audio controls" to listOf(Manifest.permission.MODIFY_AUDIO_SETTINGS),
-        )) {
-            Note("$label: ${if (names.all { permissionGranted(context, it) }) "Granted" else "Not granted"}")
         }
         OutlinedButton(onClick = {
             adminLauncher.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
         }, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("App permissions") }
     }
-    val implemented = states.filter { it.capability.implemented }
-    val unavailable = states.filterNot { it.capability.implemented }
-    for ((heading, rows) in listOf("Tool families" to implemented, "Not implemented" to unavailable)) {
-        Panel(heading, R.drawable.ic_network) {
-            if (heading == "Tool families") {
-                val available = rows.filter { it.available }
-                Note("${available.size} of ${rows.size} families enabled")
-                Note("${available.sumOf { it.toolNames.size }} of ${rows.sumOf { it.toolNames.size }} tools enabled")
-            } else {
-                Note("${rows.size} unavailable families")
-            }
-            rows.forEachIndexed { index, state ->
-                if (index > 0) HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(d.compact)) {
-                        Text(state.capability.label, style = MaterialTheme.typography.titleMedium)
-                        Text(state.status, style = MaterialTheme.typography.bodyMedium,
-                            color = if (state.available) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
-                        if (state.capability.access != "Standard") Note(state.capability.access)
-                    }
-                    if (state.capability.selectable) {
-                        Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
-                            enabled = state.hardwareAvailable != false &&
-                                (state.capability != Capability.Shell || state.permissionStatus == "App sandbox"))
-                    } else {
-                        Icon(painterResource(if (state.available) R.drawable.ic_shield else R.drawable.ic_expand),
-                            contentDescription = state.status, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(d.navIcon))
-                    }
+
+    ExpandablePanel("Not implemented", "${unavailable.size} unavailable families", R.drawable.ic_network,
+        expanded = "unavailable" in opened, onExpand = { toggle("unavailable") }) {
+        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Filter capabilities") },
+            singleLine = true, modifier = Modifier.fillMaxWidth())
+        unavailable.filter { it.capability.label.contains(query, ignoreCase = true) }.forEach { state ->
+            key(state.capability.name) {
+                ExpandablePanel(state.capability.label, state.status, capabilityIcon(state.capability),
+                    expanded = state.capability.name in opened, onExpand = { toggle(state.capability.name) }) {
+                    Note("MCP tools: 0")
+                    Note("Access: ${state.capability.access}")
+                    if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CapabilitySwitch(state: CapabilityState, model: ServerModel) {
+    Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
+        enabled = state.hardwareAvailable != false &&
+            (state.capability != Capability.Shell || state.permissionStatus == "App sandbox"))
+}
+
+private fun capabilityIcon(capability: Capability): Int = when (capability) {
+    Capability.Battery -> R.drawable.ic_battery
+    Capability.Device -> R.drawable.ic_device
+    Capability.Sensors -> R.drawable.ic_sensor
+    Capability.Policy -> R.drawable.ic_shield
+    Capability.Diagnostics -> R.drawable.ic_chart
+    else -> R.drawable.ic_network
 }
 
 @Composable
@@ -577,14 +659,14 @@ private fun LogsScreen(model: ServerModel) {
             Text("Runtime logs", style = MaterialTheme.typography.headlineSmall)
         }
         item {
-            Panel("Filter", R.drawable.ic_terminal) {
+            ExpandablePanel("Filter", "${filtered.size} of ${model.logs.size} entries", R.drawable.ic_terminal, initiallyOpen = true) {
                 OutlinedTextField(value = search, onValueChange = { search = it },
                     label = { Text("Search logs") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     trailingIcon = if (search.isNotEmpty()) { { IconButton(onClick = { search = "" }) { Icon(Icons.Default.Close, "Clear search") } } } else null,
                     textStyle = MaterialTheme.typography.bodyLarge)
                 Selector("Severity", listOf("All") + LogLevel.entries.map { it.label }, filter, name = { it }) { filter = it }
-                Note("${filtered.size} of ${model.logs.size} entries · newest first")
+                Note("${filtered.size} of ${model.logs.size} entries - newest first")
                 CopyButton("Copy logs", filtered.joinToString("\n") { it.formatted() }, filtered.isNotEmpty())
                 OutlinedButton(onClick = { confirmClear = true }, enabled = model.logs.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Clear logs") }
@@ -598,11 +680,9 @@ private fun LogsScreen(model: ServerModel) {
                 LogLevel.Warning -> colors.tertiary
                 LogLevel.Error -> colors.error
             }
-            Card(colors = CardDefaults.cardColors(containerColor = colors.surface)) {
-                Row(Modifier.fillMaxWidth().padding(d.spacing), horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                    Box(Modifier.width(d.selectedBorder).height(d.icon).background(tint))
-                    Text(entry.formatted(), color = tint, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                }
+            ExpandablePanel(entry.level.label, entry.formatted().take(96) + if (entry.formatted().length > 96) "..." else "", R.drawable.ic_terminal) {
+                Text(entry.formatted(), color = tint, style = MaterialTheme.typography.bodyMedium)
+                CopyButton("Copy entry", entry.formatted())
             }
         }
         item { Note("Last 200 entries. Credentials are excluded.") }
@@ -651,7 +731,7 @@ private fun PaletteCard(palette: ThemePalette, model: ServerModel, modifier: Mod
 private fun SettingsScreen(model: ServerModel) {
     val d = UiDimensions
     Text("Settings", style = MaterialTheme.typography.headlineSmall)
-    Panel("UI size", R.drawable.ic_scale) {
+    ExpandablePanel("UI size", "${model.uiScale}%", R.drawable.ic_scale) {
         Text("${model.uiScale}%", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
         CompositionLocalProvider(LocalDensity provides LocalSystemDensity.current) {
             Slider(
@@ -672,7 +752,7 @@ private fun SettingsScreen(model: ServerModel) {
                 enabled = model.uiScale > UiScale.MIN,
                 modifier = Modifier.weight(1f).heightIn(min = d.touch),
                 contentPadding = PaddingValues(d.compact),
-            ) { Text("−") }
+            ) { Text("-") }
             OutlinedButton(
                 onClick = { model.changeScale(UiScale.DEFAULT) },
                 modifier = Modifier.weight(2f).heightIn(min = d.touch),
@@ -687,34 +767,36 @@ private fun SettingsScreen(model: ServerModel) {
         }
         Note("Adjusts text, icons, controls and spacing.")
     }
-    Panel("Appearance", R.drawable.ic_palette) {
-        Text("Color theme", style = MaterialTheme.typography.titleMedium)
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val columns = if (maxWidth >= d.paletteGridWidth) 2 else 1
-            Column(verticalArrangement = Arrangement.spacedBy(d.spacing)) {
-                ThemePalette.entries.chunked(columns).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                        pair.forEach { PaletteCard(it, model, Modifier.weight(1f)) }
+    ExpandablePanel("Appearance", "${model.palette.name} - ${model.appearance.label}", R.drawable.ic_palette) {
+        ExpandablePanel("Color theme", model.palette.name, R.drawable.ic_palette) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= d.paletteGridWidth) 2 else 1
+                Column(verticalArrangement = Arrangement.spacedBy(d.spacing)) {
+                    ThemePalette.entries.chunked(columns).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
+                            pair.forEach { PaletteCard(it, model, Modifier.weight(1f)) }
+                        }
                     }
                 }
             }
         }
-        Text("Brightness", style = MaterialTheme.typography.titleMedium)
-        Choices(Appearance.entries, model.appearance, label = { it.label }, choose = model::changeAppearance)
+        ExpandablePanel("Brightness", model.appearance.label, R.drawable.ic_palette) {
+            Choices(Appearance.entries, model.appearance, label = { it.label }, choose = model::changeAppearance)
+        }
         OutlinedButton(
             onClick = model::resetAppearance,
             modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
         ) { Text("Restore default appearance") }
     }
-    Panel("Developer mode", R.drawable.ic_terminal) {
+    ExpandablePanel("Developer mode", if (model.developerMode) "Enabled" else "Disabled", R.drawable.ic_terminal) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Advanced diagnostics", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Switch(checked = model.developerMode, onCheckedChange = model::changeDeveloperMode)
         }
         Note("Show HTTP response counters, listener state and runtime information on the Server screen.")
     }
-    Panel("About", R.drawable.ic_server) {
-        Text("TFDroid · v0.1.0-dev", style = MaterialTheme.typography.bodyLarge)
+    ExpandablePanel("About", "TFDroid v0.1.0-dev", R.drawable.ic_server) {
+        Text("TFDroid - v0.1.0-dev", style = MaterialTheme.typography.bodyLarge)
         Note("Local MCP server")
     }
 }
