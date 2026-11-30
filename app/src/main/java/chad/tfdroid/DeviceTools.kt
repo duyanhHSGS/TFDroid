@@ -26,7 +26,7 @@ internal fun createDeviceMcpServer(
 ): Server {
     val registry = CapabilityRegistry(context, authMode)
     val server = Server(
-        serverInfo = Implementation(name = "TFDroid", version = "0.1.0-dev"),
+        serverInfo = Implementation(name = "TFDroid", version = "0.1.1-dev"),
         options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
     )
     fun register(name: String, description: String, capability: Capability, read: () -> JsonObject) {

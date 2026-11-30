@@ -795,8 +795,8 @@ private fun SettingsScreen(model: ServerModel) {
         }
         Note("Show HTTP response counters, listener state and runtime information on the Server screen.")
     }
-    ExpandablePanel("About", "TFDroid v0.1.0-dev", R.drawable.ic_server) {
-        Text("TFDroid - v0.1.0-dev", style = MaterialTheme.typography.bodyLarge)
+    ExpandablePanel("About", "TFDroid v0.1.1-dev", R.drawable.ic_server) {
+        Text("TFDroid - v0.1.1-dev", style = MaterialTheme.typography.bodyLarge)
         Note("Local MCP server")
     }
 }
