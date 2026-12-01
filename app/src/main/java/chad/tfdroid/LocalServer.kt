@@ -26,8 +26,9 @@ internal class LocalServer(
     private val host: String,
     private val port: Int,
     private val authMode: AuthMode,
-    private val localOrigin: String?,
+    private val oauthOrigin: String?,
     private val bearer: String?,
+    private val publicOrigin: String?,
     private val onReady: () -> Unit,
     private val onRequest: (Int) -> Unit,
     private val onToolLog: (LogLevel, String) -> Unit,
@@ -60,12 +61,15 @@ internal class LocalServer(
     private fun serve() {
         var failure: String? = null
         try {
-            val hosts = (allowedHosts() + listOfNotNull(localOrigin?.let { URI(it).host })).distinct()
-            val origins = (hosts.flatMap { listOf("http://$it", "http://$it:$port") } + listOfNotNull(localOrigin)).distinct()
+            val localHosts = allowedHosts()
+            val hosts = (localHosts + listOfNotNull((publicOrigin ?: oauthOrigin)?.let { URI(it).host })).distinct()
+            val origins = if (publicOrigin != null) listOf(publicOrigin) else {
+                (hosts.flatMap { listOf("http://$it", "http://$it:$port") } + listOfNotNull(oauthOrigin)).distinct()
+            }
             val mcpPath = if (authMode == AuthMode.Both) "/mcp/{access?}" else "/mcp"
             val protectedPath = authMode.protectedPath
             val auth = protectedPath?.let {
-                BearerOAuth(requireNotNull(bearer), requireNotNull(localOrigin), it, hosts)
+                BearerOAuth(requireNotNull(bearer), requireNotNull(oauthOrigin), it, hosts, origins)
             }
             val engine = embeddedServer(CIO, host = host, port = port) {
                 install(createApplicationPlugin("ResponseMetrics") {
@@ -77,7 +81,8 @@ internal class LocalServer(
                 })
                 routing {
                     get("/health") {
-                        call.respondText("""{"status":"ok","mode":"local-test"}""", ContentType.Application.Json)
+                        val mode = if (publicOrigin == null) "local-test" else "ngrok"
+                        call.respondText("""{"status":"ok","mode":"$mode"}""", ContentType.Application.Json)
                     }
                 }
                 if (auth != null) {

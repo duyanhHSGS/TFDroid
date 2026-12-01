@@ -170,6 +170,7 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
     val d = UiDimensions
     val colors = MaterialTheme.colorScheme
     val running = model.status == ServerStatus.Running
+    val starting = model.status == ServerStatus.Starting
     val started = model.startedAt
     var elapsed by remember(started) { mutableLongStateOf(0L) }
     LaunchedEffect(started) {
@@ -181,18 +182,18 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
     val uptime = if (started == null) "-" else String.format(Locale.ROOT, "%02d:%02d:%02d", elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
     ExpandablePanel("Server status", model.status.label, R.drawable.ic_server, initiallyOpen = true, footer = {
         Button(
-            onClick = { if (running) model.stop() else model.start() },
-            enabled = running || (!model.busy && model.blockedReason == null),
+            onClick = { if (running || starting) model.stop() else model.start() },
+            enabled = running || starting || (!model.busy && model.blockedReason == null),
             modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
             colors = if (running) ButtonDefaults.buttonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)
                 else ButtonDefaults.buttonColors(),
             contentPadding = d.buttonPadding
         ) {
-            Icon(if (running) Icons.Default.Close else Icons.Default.PlayArrow, null)
+            Icon(if (running || starting) Icons.Default.Close else Icons.Default.PlayArrow, null)
             Spacer(Modifier.width(d.compact))
             Text(when (model.status) {
                 ServerStatus.Running -> "Stop server"
-                ServerStatus.Starting -> "Starting..."
+                ServerStatus.Starting -> "Cancel start"
                 ServerStatus.Stopping -> "Stopping..."
                 else -> "Start server"
             })
@@ -212,6 +213,7 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         model.failure?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
         }
+        if (starting) model.startingMessage?.let { Note(it) }
         if (!model.busy) model.blockedReason?.let { Note(it) }
         ExpandablePanel("Runtime metrics", "$uptime - ${model.requests} requests", R.drawable.ic_chart, initiallyOpen = true) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -231,23 +233,24 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
 
     }
     ExpandablePanel("Connection", model.endpoint ?: "Endpoint inactive", R.drawable.ic_link, initiallyOpen = true) {
-        Note(if (running) "Local endpoint" else "Endpoint inactive")
-        Text(if (model.forwarding == Forwarding.Local) model.endpoint ?: "Invalid host or port" else "No active endpoint",
-            style = MaterialTheme.typography.bodyLarge, color = colors.primary)
-        CopyButton("Copy link", model.endpoint.orEmpty(), running)
+        val endpoint = model.endpoint
+        if (endpoint == null) Note("Endpoint inactive")
+        else {
+            val label = if (model.authMode == AuthMode.OAuth) "Bearer OAuth" else "No auth"
+            Note(label)
+            Text(endpoint, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
+            CopyButton(if (model.authMode == AuthMode.OAuth) "Copy OAuth link" else "Copy no-auth link", endpoint, running)
+        }
         HorizontalDivider()
         Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
         Text("Authentication: ${model.authMode.label}", style = MaterialTheme.typography.bodyLarge)
         Note("Management: ${model.management.label}")
-        model.oauthEndpoint?.let { url ->
-            Note("Bearer OAuth")
-            Text(url, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
-            CopyButton("Copy OAuth link", url, running)
-        }
-        if (model.authMode == AuthMode.Both) model.localOrigin?.let { origin ->
-            Note("No auth")
-            Text("$origin/mcp", style = MaterialTheme.typography.bodyLarge, color = colors.primary)
-            CopyButton("Copy no-auth link", "$origin/mcp", running)
+        if (model.authMode == AuthMode.Both && endpoint != null) {
+            model.oauthEndpoint?.let { url ->
+                Note("Bearer OAuth")
+                Text(url, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
+                CopyButton("Copy OAuth link", url, running)
+            }
         }
         Note("MCP over Streamable HTTP")
         model.activeListener?.let { Note("Listener: $it") }
@@ -376,28 +379,35 @@ private fun SecretField(label: String, value: String, enabled: Boolean, change: 
 private fun ConfigScreen(model: ServerModel) {
     val d = UiDimensions
     val editable = !model.busy
+    val ngrok = model.forwarding == Forwarding.Ngrok
     Text("Configuration", style = MaterialTheme.typography.headlineSmall)
     if (!editable) Note("Host and port changes apply on next start.")
     ExpandablePanel("Forwarding", model.forwarding.label, R.drawable.ic_network, initiallyOpen = true) {
         Selector("Forwarding mode", Forwarding.entries, model.forwarding, editable, { it.label }, model::changeForwarding)
         if (model.forwarding != Forwarding.Local) {
             val config = model.providers.getValue(model.forwarding)
-            Note("Forwarding unavailable.")
+            if (!ngrok || !model.ngrokAvailable) Note("Forwarding unavailable.")
             OutlinedTextField(
                 value = config.url, onValueChange = model::changeProviderUrl,
                 label = { Text(model.forwarding.urlLabel) }, singleLine = true,
                 enabled = editable, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
             )
-            if (model.forwarding == Forwarding.Ngrok) Note("Leave URL empty for an assigned endpoint.")
             model.forwarding.credentialLabel?.let { SecretField(it, config.credential, editable, model::changeCredential) }
-            Note("Provider URLs and credentials are kept in memory only.")
+            if (ngrok) {
+                model.ngrokCredentialError?.let { Note(it) }
+                OutlinedButton(
+                    onClick = model::saveNgrok,
+                    enabled = editable && model.ngrokValid && !model.ngrokSaved,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
+                ) { Text(if (model.ngrokSaved && model.ngrokValid) "Grox settings saved" else "Save Grox settings") }
+            } else Note("Provider URLs and credentials are kept in memory only.")
         }
     }
     ExpandablePanel("Authentication", model.authMode.label, R.drawable.ic_shield, initiallyOpen = model.authMode != AuthMode.None) {
         Selector("Authentication mode", AuthMode.entries, model.authMode, editable, { it.label }, model::changeAuthMode)
         if (model.authMode != AuthMode.None) {
-            model.localOrigin?.let { Note("OAuth origin: $it") }
+            model.oauthOrigin?.let { Note("OAuth origin: $it") }
             SecretField("Bearer token", model.bearer, editable, model::changeBearer)
             Note("${model.bearer.length} characters - ${if (model.bearerSaved && model.bearerValid) "Saved" else "Not saved"}")
             model.credentialError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
@@ -410,10 +420,11 @@ private fun ConfigScreen(model: ServerModel) {
             Note("Bearer lifetime: Permanent")
             Note("OAuth lifetime: 10 years")
             model.oauthEndpoint?.let { Note("OAuth: $it") }
-            if (model.authMode == AuthMode.Both) model.localOrigin?.let { Note("No auth: $it/mcp") }
+            if (model.authMode == AuthMode.Both) model.oauthOrigin?.let { Note("No auth: $it/mcp") }
         }
     }
-    ExpandablePanel("Listener", "${model.host} - Port ${model.port}", R.drawable.ic_tune) {
+    ExpandablePanel("Listener", "${if (ngrok) "127.0.0.1" else model.host} - Port ${model.port}", R.drawable.ic_tune) {
+        if (ngrok) Note("Grox forwards to 127.0.0.1.") else
         OutlinedTextField(
             value = model.host, onValueChange = model::changeHost, label = { Text("Host") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,

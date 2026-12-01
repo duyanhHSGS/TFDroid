@@ -50,6 +50,7 @@ internal class BearerOAuth(
     private val origin: String,
     private val protectedPath: String,
     private val hosts: List<String>,
+    private val origins: List<String>,
 ) {
     private val resource = "$origin$protectedPath"
     private val metadataUrl = "$origin/.well-known/oauth-protected-resource$protectedPath"
@@ -161,8 +162,7 @@ internal class BearerOAuth(
 
     private fun ApplicationCall.validOrigin(): Boolean {
         val supplied = request.headers.getAll(HttpHeaders.Origin)?.let { it.singleOrNull() ?: return false } ?: return true
-        return supplied == origin || supplied in hosts.map { "http://$it" } ||
-            hosts.any { supplied == "http://$it:${request.local.localPort}" }
+        return supplied in origins
     }
 
     fun Route.protectMcp(allowAnonymous: Boolean) {

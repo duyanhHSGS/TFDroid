@@ -12,11 +12,17 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 
-/** Owns the listener independently of any activity. */
+/** Owns the listener and tunnel independently of any activity. */
 class McpService : Service() {
+    private class ServerRun {
+        var listener: LocalServer? = null
+        var tunnel: GroxTunnel? = null
+        var failure: String? = null
+    }
+
     private val model get() = (application as TFDroidApplication).model
     private val main = Handler(Looper.getMainLooper())
-    private var listener: LocalServer? = null
+    private var active: ServerRun? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,14 +46,17 @@ class McpService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
             model.markStopping()
-            val active = listener
-            if (active != null) active.stop() else {
+            val run = active
+            if (run != null) {
+                if (run.tunnel != null) run.tunnel?.stop() else run.listener?.stop()
+                finishIfClosed(run)
+            } else {
                 model.listenerClosed(null)
                 stopSelf()
             }
             return START_NOT_STICKY
         }
-        if (listener != null) return START_NOT_STICKY
+        if (active != null) return START_NOT_STICKY
         val config = model.takeStartConfig()
         if (config == null) {
             // A foreground-service start must be acknowledged even if it was cancelled.
@@ -57,33 +66,79 @@ class McpService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val run = ServerRun()
+        active = run
         try {
             promote("Starting MCP server")
-            listener = LocalServer(
+            val listener = LocalServer(
                 applicationContext, config.host, config.port, config.authMode, config.origin, config.bearer,
+                publicOrigin = config.grox?.url,
                 onReady = { main.post {
-                    model.listenerReady()
-                    if (model.status == ServerStatus.Running) {
-                        getSystemService(NotificationManager::class.java).notify(ID, notification("MCP server running"))
+                    if (active === run && model.status == ServerStatus.Starting) {
+                        if (config.grox == null) announceReady() else startGrox(run, config.grox, config.port)
                     }
                 } },
                 onRequest = { code -> main.post { model.responseCompleted(code) } },
                 onToolLog = { level, message -> main.post { model.recordLog(level, message) } },
                 onClosed = { error -> main.post {
-                    listener = null
-                    model.listenerClosed(error)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (active === run) {
+                        run.listener = null
+                        if (error != null) run.failure = error
+                        run.tunnel?.stop()
+                        finishIfClosed(run)
+                    }
                 } },
-            ).also { it.start() }
+            )
+            run.listener = listener
+            listener.start()
         } catch (e: Exception) {
-            listener?.stop()
-            listener = null
-            model.listenerClosed("Could not start foreground service (${e.javaClass.simpleName}).")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            run.listener = null
+            run.failure = "Could not start foreground service (${e.javaClass.simpleName})."
+            finishIfClosed(run)
         }
         return START_NOT_STICKY
+    }
+
+    private fun startGrox(run: ServerRun, config: ProviderConfig, port: Int) {
+        val tunnel = GroxTunnel(
+            onProgress = { message -> main.post {
+                if (active === run) model.startupProgress(message)
+            } },
+            onReady = { url -> main.post {
+                if (active === run) announceReady(url)
+            } },
+            onClosed = { error -> main.post {
+                if (active === run) {
+                    run.tunnel = null
+                    if (error != null && run.failure == null) run.failure = error
+                    run.listener?.stop()
+                    finishIfClosed(run)
+                }
+            } },
+        )
+        run.tunnel = tunnel
+        try {
+            tunnel.start(config.url, config.credential, port)
+        } catch (_: Exception) {
+            run.tunnel = null
+            run.failure = "Could not start Grox."
+            run.listener?.stop()
+            finishIfClosed(run)
+        }
+    }
+
+    private fun announceReady(publicOrigin: String? = null) {
+        if (model.status != ServerStatus.Starting) return
+        model.listenerReady(publicOrigin)
+        getSystemService(NotificationManager::class.java).notify(ID, notification("MCP server running"))
+    }
+
+    private fun finishIfClosed(run: ServerRun) {
+        if (active !== run || run.listener != null || run.tunnel != null) return
+        active = null
+        model.listenerClosed(run.failure)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun promote(message: String) {
@@ -93,9 +148,10 @@ class McpService : Service() {
     }
 
     override fun onDestroy() {
-        listener?.let {
+        active?.let {
             model.markStopping()
-            it.stop()
+            it.tunnel?.stop()
+            it.listener?.stop()
         }
         super.onDestroy()
     }

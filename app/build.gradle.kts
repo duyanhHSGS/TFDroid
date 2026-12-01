@@ -23,6 +23,7 @@ android {
     packaging {
         resources.excludes.add("META-INF/INDEX.LIST")
     }
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("native/grox/build/jni"))
     buildFeatures {
         compose = true
     }

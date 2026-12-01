@@ -45,6 +45,7 @@ private data class ListenerAddress(val host: String, val port: Int) {
 internal data class ServerConfig(
     val host: String, val port: Int, val authMode: AuthMode,
     val origin: String?, val bearer: String?,
+    val grox: ProviderConfig?,
 )
 
 class ServerModel(private val application: Application) {
@@ -71,11 +72,14 @@ class ServerModel(private val application: Application) {
         private set
     var failure by mutableStateOf<String?>(null)
         private set
+    var startingMessage by mutableStateOf<String?>(null)
+        private set
     var forwarding by mutableStateOf(readEnum("forwarding", Forwarding.Local))
         private set
     var host by mutableStateOf(prefs.getString("host", "127.0.0.1") ?: "127.0.0.1")
         private set
     private var activeAddress by mutableStateOf<ListenerAddress?>(null)
+    private var activeGroxOrigin by mutableStateOf<String?>(null)
     var port by mutableStateOf(prefs.getString("port", "6767") ?: "6767")
         private set
     var logLevel by mutableStateOf(readEnum("level", LogLevel.Info))
@@ -91,8 +95,14 @@ class ServerModel(private val application: Application) {
         private set
     val bearerSaved: Boolean get() = bearer == savedBearer && credentialError == null
     val bearerValid: Boolean get() = bearer.length in 32..256 && bearer.matches(Regex("[A-Za-z0-9._~+/-]+=*"))
-    val localOrigin: String? get() = (activeAddress ?: configuredAddress)?.endpointBase
-    val oauthEndpoint: String? get() = authMode.protectedPath?.let { path -> localOrigin?.plus(path) }
+    private val localOrigin: String? get() = (activeAddress ?: configuredAddress)?.endpointBase
+    val endpointOrigin: String? get() = when (forwarding) {
+        Forwarding.Local -> localOrigin
+        Forwarding.Ngrok -> activeGroxOrigin
+        else -> null
+    }
+    val oauthOrigin: String? get() = if (forwarding == Forwarding.Ngrok) activeGroxOrigin ?: ngrokOrigin else localOrigin
+    val oauthEndpoint: String? get() = authMode.protectedPath?.let { path -> oauthOrigin?.plus(path) }
     var appearance by mutableStateOf(readEnum("appearance", Appearance.Dark))
         private set
     var palette by mutableStateOf(readEnum("palette", ThemePalette.Lagoon))
@@ -101,10 +111,23 @@ class ServerModel(private val application: Application) {
         "uiScale", if (prefs.getString("fontSize", null) == "Large") 110 else UiScale.DEFAULT,
     )))
         private set
+    private val initialNgrok = runCatching {
+        val fields = credentials.read("ngrok").split('\n', limit = 2)
+        ProviderConfig(fields.first(), fields.getOrElse(1) { "" })
+    }
+    private var savedNgrok by mutableStateOf(initialNgrok.getOrDefault(ProviderConfig()))
+    var ngrokCredentialError by mutableStateOf(if (initialNgrok.isFailure) "Could not load Grox settings." else null)
+        private set
     var providers by mutableStateOf(Forwarding.entries.associateWith {
-        ProviderConfig()
+        if (it == Forwarding.Ngrok) savedNgrok else ProviderConfig()
     })
         private set
+    private val ngrokConfig: ProviderConfig get() = providers.getValue(Forwarding.Ngrok)
+    val ngrokAvailable: Boolean get() = GroxTunnel.available
+    val ngrokOrigin: String? get() = canonicalHttpsOrigin(ngrokConfig.url)
+    val ngrokSaved: Boolean get() = ngrokConfig == savedNgrok && ngrokCredentialError == null
+    val ngrokValid: Boolean get() = ngrokOrigin != null && ngrokConfig.credential.isNotEmpty() &&
+        ngrokConfig.credential.all { it in '!'..'~' }
     var developerMode by mutableStateOf(prefs.getBoolean("developerMode", false))
         private set
     var startedAt by mutableStateOf<Long?>(null)
@@ -133,23 +156,26 @@ class ServerModel(private val application: Application) {
         } catch (_: java.net.URISyntaxException) { null }
     }
     private val configuredAddress: ListenerAddress? get() {
-        val name = hostName ?: return null
+        val name = if (forwarding == Forwarding.Ngrok) "127.0.0.1" else hostName ?: return null
         return ListenerAddress(name, portNumber ?: return null)
     }
     val activeListener: String? get() = activeAddress?.authority
     val pendingAddressChange: Boolean get() = activeAddress?.let { it != configuredAddress } ?: false
     val configuredEndpoint: String? get() = configuredAddress?.endpointBase?.plus("/mcp")
-    val endpoint: String? get() = (activeAddress ?: configuredAddress)?.endpointBase?.plus("/mcp")
-    val healthEndpoint: String? get() = (activeAddress ?: configuredAddress)?.endpointBase?.plus("/health")
+    val endpoint: String? get() = endpointOrigin?.plus("/mcp")
+    val healthEndpoint: String? get() = endpointOrigin?.plus("/health")
     val blockedReason: String? get() = when {
-        hostName == null -> "Enter a valid host address."
+        forwarding == Forwarding.Local && hostName == null -> "Enter a valid host address."
         portNumber == null -> "Enter a port from 1024 to 65535."
-        forwarding != Forwarding.Local -> "${forwarding.label} forwarding is unavailable."
+        forwarding != Forwarding.Local && forwarding != Forwarding.Ngrok -> "${forwarding.label} forwarding is unavailable."
+        forwarding == Forwarding.Ngrok && !ngrokAvailable -> "Grox is unavailable on this build."
+        forwarding == Forwarding.Ngrok && !ngrokValid -> "Enter a Grox HTTPS URL and authtoken."
+        forwarding == Forwarding.Ngrok && !ngrokSaved -> "Save Grox settings."
         authMode != AuthMode.None && !bearerValid -> "Enter a bearer of at least 32 characters."
         authMode != AuthMode.None && !bearerSaved -> "Save the bearer."
         else -> null
     }
-    val arguments: String get() = "--host $host\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--auth ${authMode.name.lowercase()}\n--log-level ${logLevel.name.lowercase()}"
+    val arguments: String get() = "--host ${configuredAddress?.host ?: host}\n--port $port\n--forwarding ${forwarding.name.lowercase()}\n--auth ${authMode.name.lowercase()}\n--log-level ${logLevel.name.lowercase()}"
 
     fun changeForwarding(value: Forwarding) { if (!busy) { forwarding = value; prefs.edit().putString("forwarding", value.name).apply() } }
     fun changeHost(value: String) {
@@ -212,6 +238,19 @@ class ServerModel(private val application: Application) {
     fun changeCredential(value: String) {
         if (!busy && value.length <= 2048) providers = providers + (forwarding to providers.getValue(forwarding).copy(credential = value))
     }
+    fun saveNgrok() {
+        if (busy || !ngrokValid) return
+        val config = ProviderConfig(requireNotNull(ngrokOrigin), ngrokConfig.credential)
+        try {
+            credentials.write("ngrok", "${config.url}\n${config.credential}")
+            savedNgrok = config
+            providers = providers + (Forwarding.Ngrok to config)
+            ngrokCredentialError = null
+            clearAddressError()
+        } catch (_: Exception) {
+            ngrokCredentialError = "Could not save Grox settings."
+        }
+    }
     fun changeAppearance(value: Appearance) { appearance = value; prefs.edit().putString("appearance", value.name).apply() }
     fun changePalette(value: ThemePalette) {
         palette = value
@@ -242,11 +281,14 @@ class ServerModel(private val application: Application) {
         if (busy || blockedReason != null) return
         val address = configuredAddress ?: return
         failure = null
+        startingMessage = "Starting MCP listener..."
         activeAddress = address
+        val grox = savedNgrok.takeIf { forwarding == Forwarding.Ngrok }
         pendingStart = ServerConfig(
             address.host, address.port, authMode,
-            if (authMode == AuthMode.None) null else address.endpointBase,
+            if (authMode == AuthMode.None) null else grox?.url ?: address.endpointBase,
             if (authMode == AuthMode.None) null else savedBearer,
+            grox,
         )
         status = ServerStatus.Starting
         requests = 0
@@ -264,8 +306,16 @@ class ServerModel(private val application: Application) {
     internal fun takeStartConfig(): ServerConfig? =
         pendingStart.takeIf { status == ServerStatus.Starting }.also { pendingStart = null }
 
-    internal fun listenerReady() {
+    internal fun startupProgress(message: String) {
         if (status != ServerStatus.Starting) return
+        startingMessage = message
+        log(LogLevel.Info, message)
+    }
+
+    internal fun listenerReady(publicOrigin: String? = null) {
+        if (status != ServerStatus.Starting) return
+        activeGroxOrigin = publicOrigin
+        startingMessage = null
         startedAt = SystemClock.elapsedRealtime()
         status = ServerStatus.Running
         log(LogLevel.Info, "Listening on ${activeAddress?.authority}.")
@@ -283,6 +333,8 @@ class ServerModel(private val application: Application) {
     internal fun listenerClosed(error: String?) {
         pendingStart = null
         activeAddress = null
+        activeGroxOrigin = null
+        startingMessage = null
         startedAt = null
         failure = error
         status = if (error == null) ServerStatus.Stopped else ServerStatus.Error
@@ -294,8 +346,21 @@ class ServerModel(private val application: Application) {
     }
 
     fun stop() {
-        if (status != ServerStatus.Running) return
+        if (status != ServerStatus.Running && status != ServerStatus.Starting) return
         markStopping()
         application.startService(Intent(application, McpService::class.java).setAction(McpService.STOP))
     }
+}
+
+private fun canonicalHttpsOrigin(value: String): String? {
+    val uri = try {
+        URI(value.trim())
+    } catch (_: java.net.URISyntaxException) {
+        return null
+    }
+    val host = uri.host ?: return null
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
+        uri.port !in listOf(-1, 443) || uri.rawPath !in listOf("", "/") ||
+        uri.rawQuery != null || uri.rawFragment != null || '.' !in host || ':' in host) return null
+    return "https://${host.lowercase(java.util.Locale.ROOT)}"
 }
