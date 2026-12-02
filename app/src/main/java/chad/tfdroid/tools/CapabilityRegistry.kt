@@ -1,7 +1,6 @@
 package chad.tfdroid.tools
 
 import android.Manifest
-import chad.tfdroid.auth.CallerAccess
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
@@ -36,12 +35,12 @@ internal enum class Capability(
     Applications("Applications", access = "Android package visibility / owner policies"),
     Screen("Screen sharing", access = "System capture approval"),
     Notifications("Notifications"),
-    Policy("Device policy", true, access = "Additional policy tools require authentication and applicable Android grants"),
-    Shell("Shell", true, access = "Authenticated clients only"),
+    Policy("Device policy", true, access = "Additional policy tools require applicable Android grants"),
+    Shell("Shell", true, access = "Local shell backend"),
     Diagnostics("MCP diagnostics", true),
 }
 
-internal enum class DeviceTool(val toolName: String, val capability: Capability, val requiresAuth: Boolean = false) {
+internal enum class DeviceTool(val toolName: String, val capability: Capability) {
     Battery("get_battery", Capability.Battery),
     Device("get_device_info", Capability.Device),
     Memory("get_memory_info", Capability.Device),
@@ -53,11 +52,10 @@ internal enum class DeviceTool(val toolName: String, val capability: Capability,
     SetMediaVolume("set_media_volume", Capability.Speaker),
     Flashlight("pulse_flashlight", Capability.Flashlight),
     Vibration("vibrate", Capability.Vibration),
-    Shell("run_terminal", Capability.Shell, requiresAuth = true),
+    Shell("run_terminal", Capability.Shell),
 }
 
 private val adminToolsByName = deviceAdminTools.associateBy { it.name }
-private val protectedTools = DeviceTool.entries.filter { it.requiresAuth }.map { it.toolName }.toSet() + adminToolsByName.keys
 private val toolNamesByCapability = Capability.entries.associateWith { capability ->
     DeviceTool.entries.filter { it.capability == capability }.map { it.toolName } +
         if (capability == Capability.Policy) adminToolsByName.keys else emptySet()
@@ -173,11 +171,6 @@ internal class CapabilityRegistry(private val context: Context) {
     private fun enabled(capability: Capability): Boolean =
         capability.implemented && prefs.getBoolean(capability.name, capability.enabledByDefault)
 
-    private fun authorizationError(name: String, caller: CallerAccess): ToolError? =
-        if (caller == CallerAccess.Anonymous && name in protectedTools) {
-            ToolError("authentication_required", "This tool requires an authenticated MCP endpoint.")
-        } else null
-
     private fun runtimeError(name: String, requirements: Requirements): ToolError? {
         requirements.blocked?.let { return it }
         if (name == DeviceTool.SetMediaVolume.toolName && requirements.fixedVolume) {
@@ -191,22 +184,23 @@ internal class CapabilityRegistry(private val context: Context) {
             ToolError("admin_access_required", "The required Android management role or policy grant is missing.")
     }
 
-    fun invocationError(name: String, caller: CallerAccess): ToolError? {
-        authorizationError(name, caller)?.let { return it }
+    // Invocation checks combine family preferences and Android runtime requirements.
+    // Caller identity is intentionally not consulted here; auth belongs at the transport boundary.
+    fun invocationError(name: String): ToolError? {
         val capability = capabilityByTool.getValue(name)
         if (!enabled(capability)) return ToolError("capability_disabled", "This tool family is disabled.")
         return runtimeError(name, requirements(capability))
     }
 
-    private fun state(capability: Capability, caller: CallerAccess): CapabilityState {
+    // Executable counts describe runtime eligibility for this device, not caller identity.
+    private fun state(capability: Capability): CapabilityState {
         val requirements = requirements(capability)
         val enabled = enabled(capability)
         val names = toolNamesByCapability.getValue(capability)
         val executable = if (enabled) names.filter { name ->
-            authorizationError(name, caller) == null && runtimeError(name, requirements) == null
+            runtimeError(name, requirements) == null
         } else emptyList()
         val blocked = when {
-            capability == Capability.Shell && caller == CallerAccess.Anonymous -> "Requires an OAuth endpoint"
             requirements.hardware == false -> "Hardware unavailable"
             !requirements.granted -> "Permission required"
             else -> requirements.blocked?.message
@@ -214,10 +208,9 @@ internal class CapabilityRegistry(private val context: Context) {
         return CapabilityState(capability, requirements.hardware, enabled, permission(capability, requirements.granted), blocked, names, executable)
     }
 
-    fun snapshot(caller: CallerAccess): List<CapabilityState> =
-        Capability.entries.map { state(it, caller) }
+    fun snapshot(): List<CapabilityState> = Capability.entries.map(::state)
 
-    fun json(caller: CallerAccess) = buildJsonObject {
+    fun json() = buildJsonObject {
         put("management", managementStatus(context).json())
         val backend = shellBackend
         putJsonObject("shell_backend") {
@@ -226,7 +219,7 @@ internal class CapabilityRegistry(private val context: Context) {
             put("uid", backend.uid?.let(::JsonPrimitive) ?: JsonNull)
             put("status", backend.status)
         }
-        putJsonArray("capabilities") { snapshot(caller).forEach { add(it.json()) } }
+        putJsonArray("capabilities") { snapshot().forEach { add(it.json()) } }
     }
 }
 

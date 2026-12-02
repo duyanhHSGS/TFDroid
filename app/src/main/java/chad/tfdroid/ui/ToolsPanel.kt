@@ -62,9 +62,7 @@ internal fun ToolsPanel(model: ServerModel) {
     Text("Tools", style = MaterialTheme.typography.headlineSmall)
     Note("Total registered tools: ${registeredToolNames.size}")
     Note("Enabled tools: $enabled")
-    val anonymous = model.anonymousExecutableCount
-    Note(if (anonymous == null) "Currently executable tools: $executable"
-        else "Currently executable tools: $anonymous anonymous / $executable authenticated")
+    Note("Currently executable tools: $executable")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.compact)) {
         OutlinedButton(onClick = { opened = ArrayList(keys) }, modifier = Modifier.weight(1f)) {
             Text("Expand all")
@@ -115,7 +113,7 @@ internal fun ToolsPanel(model: ServerModel) {
         Note("Device Owner: ${if (model.management.deviceOwner) "Active" else "Inactive"}")
         Note("Profile Owner: ${if (model.management.profileOwner) "Active" else "Inactive"}")
         Note("Device admin: ${if (model.management.adminActive) "Active" else "Inactive"}")
-        Note("Management status is available when Device policy is enabled. Additional tools require OAuth and applicable Android grants.")
+        Note("Management status is available when Device policy is enabled. Additional tools require applicable Android grants.")
         if (!model.management.adminActive) {
             OutlinedButton(onClick = { adminLauncher.launch(deviceAdminActivationIntent(context)) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {

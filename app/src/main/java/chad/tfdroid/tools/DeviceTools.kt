@@ -10,7 +10,6 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.SystemClock
 import chad.tfdroid.LogLevel
-import chad.tfdroid.auth.CallerAccess
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import io.modelcontextprotocol.kotlin.sdk.server.ServerOptions
 import io.modelcontextprotocol.kotlin.sdk.server.ServerSession
@@ -31,7 +30,6 @@ internal fun createDeviceMcpServer(
     context: Context,
     registry: CapabilityRegistry,
     log: (LogLevel, String) -> Unit,
-    caller: CallerAccess,
     configureSession: (Server, ServerSession) -> Unit,
     status: () -> JsonObject,
 ): Server {
@@ -72,7 +70,7 @@ internal fun createDeviceMcpServer(
                 },
             )
             val result = try {
-                val denied = registry.invocationError(name, caller)
+                val denied = registry.invocationError(name)
                 val args = request.arguments ?: JsonObject(emptyMap())
                 when {
                     denied != null -> error(denied.code, denied.message)
@@ -161,7 +159,7 @@ internal fun createDeviceMcpServer(
         }
     }
     register(DeviceTool.Capabilities, "Read tool-family availability, local enablement, permissions and access requirements.") {
-        registry.json(caller)
+        registry.json()
     }
     register(DeviceTool.Management, "Read whether TFDroid is Device Owner, Profile Owner or active device admin. Does not change policies.") {
         managementStatus(context).json()
@@ -189,7 +187,7 @@ internal fun createDeviceMcpServer(
         }
     }
     registerTool(DeviceTool.Shell.toolName,
-        "Execute an Android shell command using the configured backend. Return stdout, stderr and exit status. Requires authentication.",
+        "Execute an Android shell command using the configured backend. Return stdout, stderr and exit status.",
         shellInput, readOnly = false, destructive = true, idempotent = false,
         openWorld = true, format = ::formatShellResult,
     ) { args ->

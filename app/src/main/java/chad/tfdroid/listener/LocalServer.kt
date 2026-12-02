@@ -134,10 +134,12 @@ internal class LocalServer(
                 }
                 routing { installAuth(auth, identity) }
                 // The route checks the current Host and Origin before the SDK looks up any session.
+                // The authorization attribute identifies the endpoint session; it is not consulted
+                // by the tool layer, which is identity-agnostic.
                 mcpStreamableHttp(path = MCP_ROUTE, enableDnsRebindingProtection = false) {
                     val authorization = call.attributes[McpAuthorizationKey]
                     createDeviceMcpServer(
-                        context, registry, onToolLog, authorization.access, authorization::configureSession,
+                        context, registry, onToolLog, authorization::configureSession,
                     ) {
                         buildJsonObject {
                             put("status", if (stopSignal.count == 0L) "stopping" else "running")

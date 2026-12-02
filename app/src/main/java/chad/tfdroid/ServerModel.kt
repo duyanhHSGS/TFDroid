@@ -9,8 +9,6 @@ import chad.tfdroid.ui.Appearance
 import chad.tfdroid.ui.ThemePalette
 import chad.tfdroid.ui.UiScale
 import chad.tfdroid.auth.AuthConfig
-import chad.tfdroid.auth.AuthMode
-import chad.tfdroid.auth.CallerAccess
 import chad.tfdroid.tools.Capability
 import chad.tfdroid.tools.CapabilityRegistry
 import chad.tfdroid.tools.ShellBackend
@@ -35,8 +33,7 @@ class ServerModel(private val application: Application) {
         private set
 
     fun refreshCapabilities() {
-        capabilityStates = registry.snapshot(summaryCaller)
-        anonymousExecutableCount = countAnonymousExecutables()
+        capabilityStates = registry.snapshot()
         shellBackend = registry.shellBackend
         management = managementStatus(application)
     }
@@ -51,21 +48,12 @@ class ServerModel(private val application: Application) {
         refreshCapabilities()
     }
 
-    private val summaryCaller: CallerAccess get() =
-        if ((auth.activeMode ?: auth.mode) == AuthMode.None) CallerAccess.Anonymous else CallerAccess.Authenticated
-
-    private fun countAnonymousExecutables(): Int? = if ((auth.activeMode ?: auth.mode) == AuthMode.Both) {
-        registry.snapshot(CallerAccess.Anonymous).sumOf { it.executableTools.size }
-    } else null
-
     internal val listener = ListenerController(application, registry, ::recordLog)
     internal val forwarding = ForwardingController(application, ::recordLog)
     var logLevel by mutableStateOf(readEnum("level", LogLevel.Info))
         private set
     internal val auth = AuthConfig(application)
-    internal var capabilityStates by mutableStateOf(registry.snapshot(summaryCaller))
-        private set
-    internal var anonymousExecutableCount by mutableStateOf(countAnonymousExecutables())
+    internal var capabilityStates by mutableStateOf(registry.snapshot())
         private set
     internal var shellBackend by mutableStateOf(registry.shellBackend)
         private set
