@@ -34,7 +34,7 @@ internal fun createDeviceMcpServer(
     status: () -> JsonObject,
 ): Server {
     val server = Server(
-        serverInfo = Implementation(name = "TFDroid", version = "0.1.2-dev"),
+        serverInfo = Implementation(name = "TFDroid", version = "0.1.3-dev"),
         options = ServerOptions(capabilities = ServerCapabilities(tools = ServerCapabilities.Tools(listChanged = false))),
     )
     fun registerTool(

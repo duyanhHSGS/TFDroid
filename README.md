@@ -6,9 +6,9 @@ Yo chads! this is one of the first stage of TFD project. it will solve society!
 
 - building is torturous for you, just download the released apk.
 
-- **[Download latest released TFDroid universal APK unlimited money no virus here chads!](https://github.com/duyanhHSGS/TFDroid/releases/download/v0.1.2-dev/TFDroid-v0.1.2-dev-universal.apk)**
+- **[Download latest released TFDroid universal APK unlimited money no virus here chads!](https://github.com/duyanhHSGS/TFDroid/releases/download/v0.1.3-dev/TFDroid-v0.1.3-dev-universal.apk)**
 
-- Version of the apk above is v0.1.2-dev
+- Version of the apk above is v0.1.3-dev
 
 ## Requirements
 
