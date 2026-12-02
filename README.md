@@ -15,13 +15,26 @@ Yo chads! this is one of the first stage of TFD project. it will solve society!
 - android 11 (API 30) or newer, compatmaxxing
 - jdk 17
 - Android SDK Platform 36, Build Tools 35.0.0 and ADB
+- Rust 1.88+, rustup, ndk, unzip
 
 based on gg, the Gradle wrapper provides Gradle 8.13 already. Holy Google binary
+
+## Build (Linux)
+
+Pov, you are end user and cloned this, just do these! Open a terminal in the project root. run the script:
+```bash
+"$PWD/build_universal_apk.sh"
+```
+
+the universal APK with grox for all four chips will be hopefully in `dist/TFDroid-universal.apk`. It is already signed! just copy it to your phone and install it!
+
+
+below is the torturous route, try it if you want!
 
 
 ## Build d-bug (Linux/Mac)
 
-Just do these! Open a terminal in the project root. Set `JAVA_HOME` to the JDK 17 and `ANDROID_HOME` to the Android SDK directory. OR fuck it and, configure the SDK location in `local.properties` using `sdk.dir` if you want!
+Set `JAVA_HOME` to the JDK 17 and `ANDROID_HOME` to the Android SDK directory. OR fuck it and, configure the SDK location in `local.properties` using `sdk.dir` if you want!
 
 Example on Ubuntu: 
 ```bash
@@ -38,9 +51,17 @@ Then run this:
 APK output should be in: `app/build/outputs/apk/debug/app-debug.apk`
 
 ## Build d-bug with grox
-To use native grox (i refer it as, standing for ngrok), for some fucking reason that is too bullshit that i dont want to describe, you currently must rebuild it instead of using from the maven gods. this hullo method works on arm64 chips
+To use native grox (i refer it as, standing for ngrok), for some fucking reason that is too bullshit that i dont want to describe, you currently must rebuild it instead of using from the maven gods. 
 
-you will like to use Rust 1.88+ with the `aarch64-linux-android` target and set `ANDROID_NDK_HOME` to Android NDK directory.
+this hullo method works on arm64, arm32, x86 and x86_64 chips, holy compat
+
+you will like to use Rust 1.88+ and set `ANDROID_NDK_HOME` to Android NDK directory.
+
+Install the Rust targets:
+
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+```
 
 Build the dogshit, before the main app:
 
