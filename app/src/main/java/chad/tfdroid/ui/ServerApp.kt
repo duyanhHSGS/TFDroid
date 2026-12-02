@@ -5,13 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import android.Manifest
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +33,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import chad.tfdroid.*
 import chad.tfdroid.R
+import chad.tfdroid.auth.AuthMode
+import chad.tfdroid.listener.ListenerStatus
 
 private enum class Tab(val title: String, val icon: Int) {
     Server("Server", R.drawable.ic_server),
@@ -107,7 +102,7 @@ fun ServerApp(model: ServerModel) {
                                 when (tab) {
                                     Tab.Server -> ServerScreen(model) { tabName = Tab.Config.name }
                                     Tab.Config -> ConfigScreen(model)
-                                    Tab.Tools -> CapabilitiesScreen(model)
+                                    Tab.Tools -> ToolsPanel(model)
                                     Tab.Logs -> Unit
                                     Tab.Settings -> SettingsScreen(model)
                                 }
@@ -144,13 +139,18 @@ fun ServerApp(model: ServerModel) {
 }
 
 @Composable
-private fun Note(text: String) {
+internal fun Note(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
-private fun CopyButton(label: String, value: String, enabled: Boolean = true, sensitive: Boolean = false) {
+internal fun PanelError(message: String) {
+    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+internal fun CopyButton(label: String, value: String, enabled: Boolean = true, sensitive: Boolean = false) {
     val context = LocalContext.current
     OutlinedButton(
         onClick = {
@@ -169,9 +169,10 @@ private fun CopyButton(label: String, value: String, enabled: Boolean = true, se
 private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
     val d = UiDimensions
     val colors = MaterialTheme.colorScheme
-    val running = model.status == ServerStatus.Running
-    val starting = model.status == ServerStatus.Starting
-    val started = model.startedAt
+    val listener = model.listener
+    val running = listener.status == ListenerStatus.Running
+    val starting = listener.status == ListenerStatus.Starting
+    val started = listener.startedAt
     var elapsed by remember(started) { mutableLongStateOf(0L) }
     LaunchedEffect(started) {
         if (started != null) while (true) {
@@ -180,10 +181,10 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         }
     }
     val uptime = if (started == null) "-" else String.format(Locale.ROOT, "%02d:%02d:%02d", elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
-    ExpandablePanel("Server status", model.status.label, R.drawable.ic_server, initiallyOpen = true, footer = {
+    ExpandablePanel("Listener status", listener.status.label, R.drawable.ic_server, initiallyOpen = true, footer = {
         Button(
             onClick = { if (running || starting) model.stop() else model.start() },
-            enabled = running || starting || (!model.busy && model.blockedReason == null),
+            enabled = running || starting || (!listener.inProgress && model.canStartListener),
             modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
             colors = if (running) ButtonDefaults.buttonColors(containerColor = colors.errorContainer, contentColor = colors.onErrorContainer)
                 else ButtonDefaults.buttonColors(),
@@ -191,83 +192,85 @@ private fun ServerScreen(model: ServerModel, configure: () -> Unit) {
         ) {
             Icon(if (running || starting) Icons.Default.Close else Icons.Default.PlayArrow, null)
             Spacer(Modifier.width(d.compact))
-            Text(when (model.status) {
-                ServerStatus.Running -> "Stop server"
-                ServerStatus.Starting -> "Cancel start"
-                ServerStatus.Stopping -> "Stopping..."
-                else -> "Start server"
+            Text(when (listener.status) {
+                ListenerStatus.Running -> "Stop listener"
+                ListenerStatus.Starting -> "Cancel start"
+                ListenerStatus.Stopping -> "Stopping..."
+                else -> "Start listener"
             })
         }
     }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
             Box(Modifier.size(d.compact).background(
-                when (model.status) {
-                    ServerStatus.Running -> colors.secondary
-                    ServerStatus.Error -> colors.error
-                    ServerStatus.Starting, ServerStatus.Stopping -> colors.tertiary
+                when (listener.status) {
+                    ListenerStatus.Running -> colors.secondary
+                    ListenerStatus.Error -> colors.error
+                    ListenerStatus.Starting, ListenerStatus.Stopping -> colors.tertiary
                     else -> colors.onSurfaceVariant
                 }, MaterialTheme.shapes.small))
-            Text(model.status.label, style = MaterialTheme.typography.headlineMedium,
+            Text(listener.status.label, style = MaterialTheme.typography.headlineMedium,
                 color = if (running) colors.secondary else colors.onSurface)
         }
-        model.failure?.let {
+        listener.error?.let {
             Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.error)
         }
-        if (starting) model.startingMessage?.let { Note(it) }
-        if (!model.busy) model.blockedReason?.let { Note(it) }
-        ExpandablePanel("Runtime metrics", "$uptime - ${model.requests} requests", R.drawable.ic_chart, initiallyOpen = true) {
+        if (!listener.inProgress) model.listenerStartIssue?.let { Note(it) }
+        ExpandablePanel("Runtime metrics", "$uptime - ${listener.requests} requests", R.drawable.ic_chart, initiallyOpen = true) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 if (maxWidth >= d.paletteGridWidth) {
                     Row(horizontalArrangement = Arrangement.spacedBy(d.compact)) {
                         Metric("Uptime", uptime, Modifier.weight(1f))
-                        Metric("Requests", model.requests.toString(), Modifier.weight(1f))
+                        Metric("Requests", listener.requests.toString(), Modifier.weight(1f))
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(d.compact)) {
                         Metric("Uptime", uptime, Modifier.fillMaxWidth())
-                        Metric("Requests", model.requests.toString(), Modifier.fillMaxWidth())
+                        Metric("Requests", listener.requests.toString(), Modifier.fillMaxWidth())
                     }
                 }
             }
         }
 
     }
-    ExpandablePanel("Connection", model.endpoint ?: "Endpoint inactive", R.drawable.ic_link, initiallyOpen = true) {
-        val endpoint = model.endpoint
-        if (endpoint == null) Note("Endpoint inactive")
-        else {
-            val label = if (model.authMode == AuthMode.OAuth) "Bearer OAuth" else "No auth"
-            Note(label)
-            Text(endpoint, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
-            CopyButton(if (model.authMode == AuthMode.OAuth) "Copy OAuth link" else "Copy no-auth link", endpoint, running)
+    val local = listener.activeAddress?.endpointBase
+    val public = model.forwarding.activeOrigin
+    ExpandablePanel("Connection", if (local == null) "Listener inactive" else "MCP over Streamable HTTP", R.drawable.ic_link, initiallyOpen = true) {
+        val mode = model.auth.activeMode
+        if (local != null && mode != null) {
+            EndpointLinks("Local", local, mode)
+            public?.let { EndpointLinks("Grox", it, mode) }
         }
-        HorizontalDivider()
-        Text("Forwarding: ${model.forwarding.label}", style = MaterialTheme.typography.bodyLarge)
-        Text("Authentication: ${model.authMode.label}", style = MaterialTheme.typography.bodyLarge)
-        Note("Management: ${model.management.label}")
-        if (model.authMode == AuthMode.Both && endpoint != null) {
-            model.oauthEndpoint?.let { url ->
-                Note("Bearer OAuth")
-                Text(url, style = MaterialTheme.typography.bodyLarge, color = colors.primary)
-                CopyButton("Copy OAuth link", url, running)
-            }
+        if (listener.activeAddress?.let { it != listener.config.address } == true) {
+            Note("Configured address applies on next start.")
         }
-        Note("MCP over Streamable HTTP")
-        model.activeListener?.let { Note("Listener: $it") }
-        if (model.pendingAddressChange) Note("Address changes apply on next start.")
-        model.healthEndpoint?.let { Note("Health: $it") }
-        OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Edit configuration") }
+        OutlinedButton(onClick = configure, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
+            Text("Edit configuration")
+        }
     }
-    if (model.developerMode) ExpandablePanel("Runtime diagnostics", "${model.requests} responses", R.drawable.ic_chart) {
-        Text("HTTP 200: ${model.successfulRequests}")
-        Text("HTTP 404: ${model.notFoundRequests}")
-        Text("Other responses: ${model.requests - model.successfulRequests - model.notFoundRequests}")
-        Text("Listener: ${if (running) model.activeListener else "Inactive"}")
+    if (model.developerMode) ExpandablePanel("Runtime diagnostics", "${listener.requests} responses", R.drawable.ic_chart) {
+        Text("HTTP 200: ${listener.successfulRequests}")
+        Text("HTTP 404: ${listener.notFoundRequests}")
+        Text("Other responses: ${listener.requests - listener.successfulRequests - listener.notFoundRequests}")
+        Text("Listener: ${listener.activeAddress?.authority ?: "Inactive"}")
         Text("Android API: ${android.os.Build.VERSION.SDK_INT}")
         Text("Process ID: ${android.os.Process.myPid()}")
         Text("Internet permission: ${if (LocalContext.current.checkSelfPermission(android.Manifest.permission.INTERNET) == android.content.pm.PackageManager.PERMISSION_GRANTED) "Granted" else "Denied"}")
         Note("Counters represent completed HTTP responses in the most recent server session.")
     }
+}
+
+@Composable
+private fun EndpointLinks(label: String, origin: String, mode: AuthMode) {
+    Text(label, style = MaterialTheme.typography.titleMedium)
+    if (mode != AuthMode.OAuth) {
+        Text("$origin/mcp", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+        CopyButton("Copy $label no-auth link", "$origin/mcp")
+    }
+    mode.protectedPath?.let { path ->
+        Text("$origin$path", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+        CopyButton("Copy $label OAuth link", "$origin$path")
+    }
+    Note("Health: $origin/health")
 }
 
 @Composable
@@ -281,7 +284,7 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 }
 
 @Composable
-private fun ExpandablePanel(
+internal fun ExpandablePanel(
     title: String, summary: String, icon: Int, initiallyOpen: Boolean = false,
     expanded: Boolean? = null, onExpand: (() -> Unit)? = null,
     headerAction: (@Composable () -> Unit)? = null,
@@ -315,7 +318,7 @@ private fun ExpandablePanel(
 }
 
 @Composable
-private fun <T> Selector(label: String, values: List<T>, selected: T, enabled: Boolean = true, name: (T) -> String, choose: (T) -> Unit) {
+internal fun <T> Selector(label: String, values: List<T>, selected: T, enabled: Boolean = true, name: (T) -> String, choose: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val d = UiDimensions
     Column(verticalArrangement = Arrangement.spacedBy(d.compact)) {
@@ -356,11 +359,11 @@ private fun <T> Choices(values: List<T>, selected: T, enabled: Boolean = true, l
 }
 
 @Composable
-private fun SecretField(label: String, value: String, enabled: Boolean, change: (String) -> Unit) {
+internal fun SecretField(label: String, value: String, change: (String) -> Unit) {
     var visible by remember(label) { mutableStateOf(false) }
     OutlinedTextField(
         value = value, onValueChange = change, label = { Text(label) }, singleLine = true,
-        readOnly = !enabled, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
+        modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         trailingIcon = {
@@ -377,277 +380,9 @@ private fun SecretField(label: String, value: String, enabled: Boolean, change: 
 
 @Composable
 private fun ConfigScreen(model: ServerModel) {
-    val d = UiDimensions
-    val editable = !model.busy
-    val ngrok = model.forwarding == Forwarding.Ngrok
-    Text("Configuration", style = MaterialTheme.typography.headlineSmall)
-    if (!editable) Note("Host and port changes apply on next start.")
-    ExpandablePanel("Forwarding", model.forwarding.label, R.drawable.ic_network, initiallyOpen = true) {
-        Selector("Forwarding mode", Forwarding.entries, model.forwarding, editable, { it.label }, model::changeForwarding)
-        if (model.forwarding != Forwarding.Local) {
-            val config = model.providers.getValue(model.forwarding)
-            if (!ngrok || !model.ngrokAvailable) Note("Forwarding unavailable.")
-            OutlinedTextField(
-                value = config.url, onValueChange = model::changeProviderUrl,
-                label = { Text(model.forwarding.urlLabel) }, singleLine = true,
-                enabled = editable, modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-            )
-            model.forwarding.credentialLabel?.let { SecretField(it, config.credential, editable, model::changeCredential) }
-            if (ngrok) {
-                model.ngrokCredentialError?.let { Note(it) }
-                OutlinedButton(
-                    onClick = model::saveNgrok,
-                    enabled = editable && model.ngrokValid && !model.ngrokSaved,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = d.touch),
-                ) { Text(if (model.ngrokSaved && model.ngrokValid) "Grox settings saved" else "Save Grox settings") }
-            } else Note("Provider URLs and credentials are kept in memory only.")
-        }
-    }
-    ExpandablePanel("Authentication", model.authMode.label, R.drawable.ic_shield, initiallyOpen = model.authMode != AuthMode.None) {
-        Selector("Authentication mode", AuthMode.entries, model.authMode, editable, { it.label }, model::changeAuthMode)
-        if (model.authMode != AuthMode.None) {
-            model.oauthOrigin?.let { Note("OAuth origin: $it") }
-            SecretField("Bearer token", model.bearer, editable, model::changeBearer)
-            Note("${model.bearer.length} characters - ${if (model.bearerSaved && model.bearerValid) "Saved" else "Not saved"}")
-            model.credentialError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-            Button(onClick = model::generateBearer, enabled = editable, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
-                Text("Generate bearer")
-            }
-            OutlinedButton(onClick = model::saveBearer, enabled = editable && model.bearerValid && !model.bearerSaved,
-                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("Save bearer") }
-            CopyButton("Copy bearer", model.bearer, model.bearer.isNotEmpty(), sensitive = true)
-            Note("Bearer lifetime: Permanent")
-            Note("OAuth lifetime: 10 years")
-            model.oauthEndpoint?.let { Note("OAuth: $it") }
-            if (model.authMode == AuthMode.Both) model.oauthOrigin?.let { Note("No auth: $it/mcp") }
-        }
-    }
-    ExpandablePanel("Listener", "${if (ngrok) "127.0.0.1" else model.host} - Port ${model.port}", R.drawable.ic_tune) {
-        if (ngrok) Note("Grox forwards to 127.0.0.1.") else
-        OutlinedTextField(
-            value = model.host, onValueChange = model::changeHost, label = { Text("Host") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true,
-            isError = model.hostName == null,
-            modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
-            supportingText = if (model.hostName == null) { { Text("Enter a valid host address.") } } else null
-        )
-        OutlinedTextField(
-            value = model.port, onValueChange = model::changePort, label = { Text("Port") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
-            isError = model.portNumber == null,
-            modifier = Modifier.fillMaxWidth(), textStyle = MaterialTheme.typography.bodyLarge,
-            supportingText = if (model.portNumber == null) { { Text("Enter 1024-65535.") } } else null
-        )
-        Selector("Log level", LogLevel.entries, model.logLevel, editable, { it.label }, model::changeLevel)
-        model.configuredEndpoint?.let { Note("Endpoint: $it") }
-        if (model.pendingAddressChange) Note("Address changes apply on next start.")
-    }
-    ExpandablePanel("Server arguments", model.logLevel.label, R.drawable.ic_terminal) {
-        Text(model.arguments, style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, MaterialTheme.shapes.medium).padding(d.spacing))
-        CopyButton("Copy arguments", model.arguments)
-        Note("Configuration summary. Credentials are excluded.")
-    }
-}
-
-@Composable
-private fun CapabilitiesScreen(model: ServerModel) {
-    val context = LocalContext.current
-    val d = UiDimensions
-    var permissionRevision by remember { mutableIntStateOf(0) }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permissionRevision++
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        permissionRevision++
-        model.refreshCapabilities()
-    }
-    val adminLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        permissionRevision++
-        model.refreshCapabilities()
-    }
-    // Observe refreshed capability snapshots after system permission screens return.
-    val states = model.capabilityStates
-    val permissionRows = remember(permissionRevision, states) {
-        RuntimePermission.entries.map { Triple(it, it.status(context), it.needsRequest(context)) }
-    }
-    val pending = permissionRows.filter { it.third }.flatMap { it.first.permissions }.distinct()
-    val implemented = states.filter { it.capability.implemented }
-    val unavailable = states.filterNot { it.capability.implemented }
-    val shell = implemented.first { it.capability == Capability.Shell }
-    val others = implemented.filterNot { it.capability == Capability.Shell }
-    val available = implemented.filter { it.available }
-    val keys = listOf("shell", "execution", "privilege", "advanced", "identity",
-        "other", "admin", "permissions", "runtime", "standard", "unavailable") +
-        states.filterNot { it.capability == Capability.Shell }.map { it.capability.name }
-    var opened by rememberSaveable { mutableStateOf(arrayListOf("shell")) }
-    var query by rememberSaveable { mutableStateOf("") }
-    fun toggle(id: String) {
-        opened = ArrayList(if (id in opened) opened.filterNot { it == id } else opened + id)
-    }
-    Text("Capabilities", style = MaterialTheme.typography.headlineSmall)
-    Note("${available.size} of ${implemented.size} families / ${available.sumOf { it.toolNames.size }} of ${implemented.sumOf { it.toolNames.size }} tools enabled")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(d.compact)) {
-        OutlinedButton(onClick = { opened = ArrayList(keys) }, modifier = Modifier.weight(1f)) {
-            Text("Expand all")
-        }
-        OutlinedButton(onClick = { opened = arrayListOf() }, modifier = Modifier.weight(1f)) {
-            Text("Collapse all")
-        }
-    }
-    ExpandablePanel("Application shell", "${shell.status} - MTN", R.drawable.ic_terminal,
-        expanded = "shell" in opened, onExpand = { toggle("shell") },
-        headerAction = { CapabilitySwitch(shell, model) }) {
-        Text("run_terminal", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        Note("Native Android - /system/bin/sh")
-        ExpandablePanel("Execution", "Native Android", R.drawable.ic_terminal,
-            expanded = "execution" in opened, onExpand = { toggle("execution") }) {
-            Note("Backend: Native Android")
-            OutlinedTextField(value = "/system/bin/sh", onValueChange = {}, readOnly = true,
-                label = { Text("Interpreter") }, modifier = Modifier.fillMaxWidth())
-        }
-        ExpandablePanel("Privilege", "MTN - Application sandbox", R.drawable.ic_shield,
-            expanded = "privilege" in opened, onExpand = { toggle("privilege") }) {
-            for ((label, supported) in listOf("MTN - Application" to true, "HTN - System shell" to false, "CHAD - Root" to false)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = supported, onClick = null, enabled = supported)
-                    Column(Modifier.weight(1f)) {
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
-                        Note(if (supported) "Available" else "Unavailable")
-                    }
-                }
-            }
-            Note("Management: ${model.management.label}")
-        }
-        ExpandablePanel("Advanced", "30s - 64 KiB per stream", R.drawable.ic_tune,
-            expanded = "advanced" in opened, onExpand = { toggle("advanced") }) {
-            Note("Default timeout: 30 seconds")
-            Note("Timeout range: 1-60 seconds")
-            Note("Working directory: ${context.filesDir.absolutePath}")
-            Note("Output limit: 64 KiB per stream")
-            Note("Concurrent commands: 1")
-            Note("Authentication: Bearer OAuth only")
-        }
-        ExpandablePanel("Runtime identity", "UID ${android.os.Process.myUid()}", R.drawable.ic_shield,
-            expanded = "identity" in opened, onExpand = { toggle("identity") }) {
-            Note("Application UID: ${android.os.Process.myUid()}")
-            Note("Android API: ${Build.VERSION.SDK_INT}")
-            Note("Execution: App sandbox")
-            Note("Root backend: Unavailable")
-            Note("ADB backend: Unavailable")
-        }
-    }
-    ExpandablePanel("Other tool families", "${others.count { it.available }} of ${others.size} enabled", R.drawable.ic_network,
-        expanded = "other" in opened, onExpand = { toggle("other") }) {
-        others.forEach { state ->
-            key(state.capability.name) {
-                ExpandablePanel(state.capability.label, "${state.status} - ${state.toolNames.size} tools",
-                    capabilityIcon(state.capability), expanded = state.capability.name in opened,
-                    onExpand = { toggle(state.capability.name) }, headerAction = { CapabilitySwitch(state, model) }) {
-                    state.toolNames.forEach { Note(it) }
-                    Note("Access: ${state.capability.access}")
-                    if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
-                }
-            }
-        }
-    }
-    ExpandablePanel("Device administration", model.management.label, R.drawable.ic_shield,
-        expanded = "admin" in opened, onExpand = { toggle("admin") }) {
-        Text(model.management.label, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-        Note("Device Owner: ${if (model.management.deviceOwner) "Active" else "Inactive"}")
-        Note("Profile Owner: ${if (model.management.profileOwner) "Active" else "Inactive"}")
-        Note("Device admin: ${if (model.management.adminActive) "Active" else "Inactive"}")
-        Note("Policy access: Status only")
-        if (!model.management.adminActive) {
-            OutlinedButton(onClick = { adminLauncher.launch(deviceAdminActivationIntent(context)) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
-                Text("Activate device admin")
-            }
-        }
-        OutlinedButton(onClick = { permissionRevision++; model.refreshCapabilities() }, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
-            Text("Refresh status")
-        }
-    }
-    ExpandablePanel("Permissions", "Runtime and standard access", R.drawable.ic_tune,
-        expanded = "permissions" in opened, onExpand = { toggle("permissions") }) {
-        ExpandablePanel("Runtime permissions", "${permissionRows.size} groups", R.drawable.ic_shield,
-            expanded = "runtime" in opened, onExpand = { toggle("runtime") }) {
-            permissionRows.forEach { (group, status, needsRequest) ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(d.spacing)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(group.label, style = MaterialTheme.typography.titleMedium)
-                        Note(status)
-                    }
-                    if (needsRequest) {
-                        OutlinedButton(onClick = { permissionLauncher.launch(group.permissions.toTypedArray()) },
-                            modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
-                    } else if (group == RuntimePermission.Bluetooth && status == "Location needed for scanning") {
-                        OutlinedButton(onClick = { permissionLauncher.launch(RuntimePermission.Location.permissions.toTypedArray()) },
-                            modifier = Modifier.heightIn(min = d.touch)) { Text("Grant") }
-                    }
-                }
-            }
-            if (pending.isNotEmpty()) {
-                Button(onClick = { permissionLauncher.launch(pending.toTypedArray()) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) {
-                    Text("Request permissions")
-                }
-            }
-        }
-        ExpandablePanel("Standard permissions", "4 groups", R.drawable.ic_tune,
-            expanded = "standard" in opened, onExpand = { toggle("standard") }) {
-            for ((label, names) in listOf(
-                "Internet" to listOf(Manifest.permission.INTERNET),
-                "Network and Wi-Fi" to listOf(Manifest.permission.ACCESS_NETWORK_STATE, Manifest.permission.ACCESS_WIFI_STATE),
-                "Vibration" to listOf(Manifest.permission.VIBRATE),
-                "Audio controls" to listOf(Manifest.permission.MODIFY_AUDIO_SETTINGS),
-            )) {
-                Note("$label: ${if (names.all { permissionGranted(context, it) }) "Granted" else "Not granted"}")
-            }
-        }
-        OutlinedButton(onClick = {
-            adminLauncher.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-        }, modifier = Modifier.fillMaxWidth().heightIn(min = d.touch)) { Text("App permissions") }
-    }
-
-    ExpandablePanel("Not implemented", "${unavailable.size} unavailable families", R.drawable.ic_network,
-        expanded = "unavailable" in opened, onExpand = { toggle("unavailable") }) {
-        OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Filter capabilities") },
-            singleLine = true, modifier = Modifier.fillMaxWidth())
-        unavailable.filter { it.capability.label.contains(query, ignoreCase = true) }.forEach { state ->
-            key(state.capability.name) {
-                ExpandablePanel(state.capability.label, state.status, capabilityIcon(state.capability),
-                    expanded = state.capability.name in opened, onExpand = { toggle(state.capability.name) }) {
-                    Note("MCP tools: 0")
-                    Note("Access: ${state.capability.access}")
-                    if (state.permissionStatus != "Not required") Note("Permission: ${state.permissionStatus}")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CapabilitySwitch(state: CapabilityState, model: ServerModel) {
-    Switch(checked = state.enabled, onCheckedChange = { model.changeCapability(state.capability, it) },
-        enabled = state.hardwareAvailable != false &&
-            (state.capability != Capability.Shell || state.permissionStatus == "App sandbox"))
-}
-
-private fun capabilityIcon(capability: Capability): Int = when (capability) {
-    Capability.Battery -> R.drawable.ic_battery
-    Capability.Device -> R.drawable.ic_device
-    Capability.Sensors -> R.drawable.ic_sensor
-    Capability.Policy -> R.drawable.ic_shield
-    Capability.Diagnostics -> R.drawable.ic_chart
-    else -> R.drawable.ic_network
+    ListenerPanel(model.listener, model.canStartListener, model::start, model::stop)
+    ForwardingPanel(model.forwarding, model::connectForwarding)
+    AuthPanel(model.auth, model::applyAuth)
 }
 
 @Composable
@@ -677,6 +412,7 @@ private fun LogsScreen(model: ServerModel) {
                     trailingIcon = if (search.isNotEmpty()) { { IconButton(onClick = { search = "" }) { Icon(Icons.Default.Close, "Clear search") } } } else null,
                     textStyle = MaterialTheme.typography.bodyLarge)
                 Selector("Severity", listOf("All") + LogLevel.entries.map { it.label }, filter, name = { it }) { filter = it }
+                Selector("Log level", LogLevel.entries, model.logLevel, name = { it.label }, choose = model::changeLevel)
                 Note("${filtered.size} of ${model.logs.size} entries - newest first")
                 CopyButton("Copy logs", filtered.joinToString("\n") { it.formatted() }, filtered.isNotEmpty())
                 OutlinedButton(onClick = { confirmClear = true }, enabled = model.logs.isNotEmpty(),

@@ -1,28 +1,21 @@
 package chad.tfdroid
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 
-/** Owns the listener and tunnel independently of any activity. */
+/** Keeps the listener alive independently of the activity. */
 class McpService : Service() {
-    private class ServerRun {
-        var listener: LocalServer? = null
-        var tunnel: GroxTunnel? = null
-        var failure: String? = null
-    }
-
     private val model get() = (application as TFDroidApplication).model
-    private val main = Handler(Looper.getMainLooper())
-    private var active: ServerRun? = null
+    private var ownsListener = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -39,104 +32,54 @@ class McpService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, "Stop server", stop).build())
+            .addAction(Notification.Action.Builder(null, "Stop listener", stop).build())
             .build()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            model.markStopping()
-            val run = active
-            if (run != null) {
-                if (run.tunnel != null) run.tunnel?.stop() else run.listener?.stop()
-                finishIfClosed(run)
-            } else {
-                model.listenerClosed(null)
-                stopSelf()
+            if (ownsListener) {
+                model.forwarding.disconnect()
+                model.listener.stop()
             }
             return START_NOT_STICKY
         }
-        if (active != null) return START_NOT_STICKY
-        val config = model.takeStartConfig()
-        if (config == null) {
-            // A foreground-service start must be acknowledged even if it was cancelled.
-            try { promote("Server stopped") } catch (_: Exception) { }
-            model.listenerClosed(null)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val run = ServerRun()
-        active = run
+        if (ownsListener) return START_NOT_STICKY
+        val address = model.listener.takeStartAddress()
         try {
-            promote("Starting MCP server")
-            val listener = LocalServer(
-                applicationContext, config.host, config.port, config.authMode, config.origin, config.bearer,
-                publicOrigin = config.grox?.url,
-                onReady = { main.post {
-                    if (active === run && model.status == ServerStatus.Starting) {
-                        if (config.grox == null) announceReady() else startGrox(run, config.grox, config.port)
-                    }
-                } },
-                onRequest = { code -> main.post { model.responseCompleted(code) } },
-                onToolLog = { level, message -> main.post { model.recordLog(level, message) } },
-                onClosed = { error -> main.post {
-                    if (active === run) {
-                        run.listener = null
-                        if (error != null) run.failure = error
-                        run.tunnel?.stop()
-                        finishIfClosed(run)
-                    }
-                } },
+            promote(if (address == null) "Listener stopped" else "Starting MCP listener")
+            if (address == null) {
+                model.listener.closed(null)
+                finishListener()
+                return START_NOT_STICKY
+            }
+            ownsListener = true
+            model.listener.start(
+                address, model.auth, { model.forwarding.requestOrigin },
+                onReady = ::announceReady,
+                onClosed = {
+                    model.auth.endListenerRun()
+                    if (ownsListener) finishListener()
+                },
             )
-            run.listener = listener
-            listener.start()
         } catch (e: Exception) {
-            run.listener = null
-            run.failure = "Could not start foreground service (${e.javaClass.simpleName})."
-            finishIfClosed(run)
+            model.listener.closed("Could not start the MCP listener (${e.javaClass.simpleName}).")
+            finishListener()
         }
         return START_NOT_STICKY
     }
 
-    private fun startGrox(run: ServerRun, config: ProviderConfig, port: Int) {
-        val tunnel = GroxTunnel(
-            onProgress = { message -> main.post {
-                if (active === run) model.startupProgress(message)
-            } },
-            onReady = { url -> main.post {
-                if (active === run) announceReady(url)
-            } },
-            onClosed = { error -> main.post {
-                if (active === run) {
-                    run.tunnel = null
-                    if (error != null && run.failure == null) run.failure = error
-                    run.listener?.stop()
-                    finishIfClosed(run)
-                }
-            } },
-        )
-        run.tunnel = tunnel
-        try {
-            tunnel.start(config.url, config.credential, port)
-        } catch (_: Exception) {
-            run.tunnel = null
-            run.failure = "Could not start Grox."
-            run.listener?.stop()
-            finishIfClosed(run)
+    private fun announceReady() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            getSystemService(NotificationManager::class.java).notify(ID, notification("MCP listener running"))
         }
     }
 
-    private fun announceReady(publicOrigin: String? = null) {
-        if (model.status != ServerStatus.Starting) return
-        model.listenerReady(publicOrigin)
-        getSystemService(NotificationManager::class.java).notify(ID, notification("MCP server running"))
-    }
-
-    private fun finishIfClosed(run: ServerRun) {
-        if (active !== run || run.listener != null || run.tunnel != null) return
-        active = null
-        model.listenerClosed(run.failure)
+    private fun finishListener() {
+        ownsListener = false
+        model.forwarding.disconnect()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -148,10 +91,10 @@ class McpService : Service() {
     }
 
     override fun onDestroy() {
-        active?.let {
-            model.markStopping()
-            it.tunnel?.stop()
-            it.listener?.stop()
+        if (ownsListener) {
+            ownsListener = false
+            model.forwarding.disconnect()
+            model.listener.stop()
         }
         super.onDestroy()
     }

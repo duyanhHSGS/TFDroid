@@ -1,4 +1,4 @@
-package chad.tfdroid
+package chad.tfdroid.auth
 
 import android.os.SystemClock
 import android.util.Base64
@@ -17,20 +17,10 @@ import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-enum class AuthMode(val label: String) {
-    None("No auth"), OAuth("Bearer OAuth"), Both("Both");
-    val protectedPath: String? get() = when (this) {
-        None -> null
-        OAuth -> "/mcp"
-        Both -> "/mcp/oauth"
-    }
-}
-
 private const val TEN_YEARS = 315_360_000
 private const val MAX_BODY = 8192
 private const val MAX_PENDING = 256
-private const val SCOPE = "mcp:access"
-private val supportedScopes = setOf(SCOPE, "openid", "email", "offline_access")
+private val supportedScopes = setOf(MCP_SCOPE, "openid", "email", "offline_access")
 private val verifierPattern = Regex("[A-Za-z0-9._~-]{43,128}")
 private val challengePattern = Regex("[A-Za-z0-9_-]{43}")
 private val random = SecureRandom()
@@ -47,16 +37,13 @@ private fun now(): Long = SystemClock.elapsedRealtime()
 /** Single-owner authorization code flow backed by one persistent bearer. */
 internal class BearerOAuth(
     private val bearer: String,
-    private val origin: String,
     private val protectedPath: String,
-    private val hosts: List<String>,
-    private val origins: List<String>,
 ) {
-    private val resource = "$origin$protectedPath"
-    private val metadataUrl = "$origin/.well-known/oauth-protected-resource$protectedPath"
+    private fun resource(origin: String) = "$origin$protectedPath"
+    fun metadataUrl(origin: String) = "$origin/.well-known/oauth-protected-resource$protectedPath"
     private data class Client(val id: String, val redirects: List<String>, val scope: String)
     private data class Request(
-        val client: String, val redirect: String, val challenge: String,
+        val client: String, val redirect: String, val challenge: String, val origin: String,
         val state: String?, val scope: String, val expires: Long,
     )
     private val pending = mutableMapOf<String, Request>()
@@ -160,66 +147,42 @@ internal class BearerOAuth(
         response.header("X-Content-Type-Options", "nosniff")
     }
 
-    private fun ApplicationCall.validOrigin(): Boolean {
-        val supplied = request.headers.getAll(HttpHeaders.Origin)?.let { it.singleOrNull() ?: return false } ?: return true
-        return supplied in origins
-    }
-
-    fun Route.protectMcp(allowAnonymous: Boolean) {
-        (this as RoutingNode).intercept(ApplicationCallPipeline.Plugins) {
-            val requestedPath = call.request.path()
-            if (allowAnonymous && requestedPath == "/mcp") return@intercept
-            if (requestedPath != protectedPath) {
-                call.respondText("", status = HttpStatusCode.NotFound)
-                finish()
-                return@intercept
+    companion object {
+        fun routes(root: Route, config: AuthConfig, identity: EndpointIdentity) = with(root) {
+            suspend fun ApplicationCall.withOAuth(handle: suspend BearerOAuth.(String) -> Unit) {
+                val oauth = config.policy?.oauth
+                val path = request.path()
+                if (oauth == null || (path.startsWith("/.well-known/oauth-protected-resource/") &&
+                        path != "/.well-known/oauth-protected-resource${oauth.protectedPath}")) {
+                    respondText("", status = HttpStatusCode.NotFound)
+                    return
+                }
+                val origin = identity.origin(this)
+                if (origin == null) {
+                    with(oauth) { error("invalid_request", HttpStatusCode.Forbidden) }
+                    return
+                }
+                oauth.handle(origin)
             }
-            val header = call.request.headers.getAll(HttpHeaders.Authorization)
-            if (header?.size != 1 || !header.single().startsWith("Bearer ", ignoreCase = true) ||
-                !equal(header.single().substring(7), bearer)) {
-                call.response.header(HttpHeaders.WWWAuthenticate,
-                    "Bearer resource_metadata=\"$metadataUrl\", scope=\"$SCOPE\"")
-                call.error("invalid_token", HttpStatusCode.Unauthorized)
-                finish()
+            fun oauthGet(path: String, handle: suspend BearerOAuth.(ApplicationCall, String) -> Unit) {
+                get(path) { call.withOAuth { origin -> handle(call, origin) } }
             }
-        }
-    }
+            fun oauthPost(path: String, handle: suspend BearerOAuth.(ApplicationCall, String) -> Unit) {
+                post(path) { call.withOAuth { origin -> handle(call, origin) } }
+            }
 
-    private fun Route.oauthRoute(endpoint: String, block: Route.() -> Unit) {
-        route(endpoint) {
-            (this as RoutingNode).intercept(ApplicationCallPipeline.Plugins) {
-                val authority = call.request.headers.getAll(HttpHeaders.Host)?.singleOrNull()
-                val name = try {
-                    authority?.let { URI("http://$it") }?.takeIf {
-                        it.rawUserInfo == null && it.rawPath.isEmpty() && it.rawQuery == null && it.rawFragment == null
-                    }?.host
-                } catch (_: Exception) { null }
-                if (name == null || name.lowercase(java.util.Locale.ROOT) !in
-                    (hosts + URI(origin).host).map { it.lowercase(java.util.Locale.ROOT) } ||
-                    !call.validOrigin()) {
-                    call.error("invalid_request", HttpStatusCode.Forbidden)
-                    finish()
+            for (path in listOf("/.well-known/oauth-protected-resource",
+                "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource/mcp/oauth")) {
+                oauthGet(path) { call, origin ->
+                    call.json(buildJsonObject {
+                        put("resource", resource(origin))
+                        put("authorization_servers", buildJsonArray { add(origin) })
+                        put("scopes_supported", buildJsonArray { add(MCP_SCOPE) })
+                        put("bearer_methods_supported", buildJsonArray { add("header") })
+                    })
                 }
             }
-            block()
-        }
-    }
-
-    fun routes(root: Route) = with(root) {
-        val protectedMetadata = buildJsonObject {
-            put("resource", resource)
-            put("authorization_servers", buildJsonArray { add(origin) })
-            put("scopes_supported", buildJsonArray { add(SCOPE) })
-            put("bearer_methods_supported", buildJsonArray { add("header") })
-        }
-        oauthRoute("/.well-known/oauth-protected-resource$protectedPath") {
-            get { call.json(protectedMetadata) }
-        }
-        oauthRoute("/.well-known/oauth-protected-resource") {
-            get { call.json(protectedMetadata) }
-        }
-        oauthRoute("/.well-known/oauth-authorization-server") {
-            get {
+            oauthGet("/.well-known/oauth-authorization-server") { call, origin ->
                 call.json(buildJsonObject {
                     put("issuer", origin)
                     put("authorization_endpoint", "$origin/authorize")
@@ -229,12 +192,10 @@ internal class BearerOAuth(
                     put("grant_types_supported", buildJsonArray { add("authorization_code") })
                     put("token_endpoint_auth_methods_supported", buildJsonArray { add("none") })
                     put("code_challenge_methods_supported", buildJsonArray { add("S256") })
-                    put("scopes_supported", buildJsonArray { add(SCOPE) })
+                    put("scopes_supported", buildJsonArray { add(MCP_SCOPE) })
                 })
             }
-        }
-        oauthRoute("/register") {
-            post {
+            oauthPost("/register") { call, _ ->
                 val registered = try {
                     require(call.request.contentType().withoutParameters() == ContentType.Application.Json)
                     val data = Json.parseToJsonElement(call.body()).jsonObject
@@ -248,9 +209,7 @@ internal class BearerOAuth(
                 if (registered == null) call.error("invalid_client_metadata")
                 else call.json(clientJson(registered), HttpStatusCode.Created)
             }
-        }
-        oauthRoute("/authorize") {
-            get {
+            oauthGet("/authorize") { call, origin ->
                 val request = try {
                     val q = call.request.queryParameters
                     val client = client(q.unique("client_id")) ?: error("client")
@@ -259,11 +218,11 @@ internal class BearerOAuth(
                     val scope = scope(q.unique("scope") ?: client.scope) ?: error("scope")
                     require(redirect in client.redirects && q.unique("response_type") == "code" &&
                         q.unique("code_challenge_method") == "S256" && challengePattern.matches(challenge))
-                    require(q.unique("resource") in listOf(null, resource))
+                    require(q.unique("resource") in listOf(null, resource(origin)))
                     require(scope.split(' ').all { it in client.scope.split(' ') })
                     val state = q.unique("state")
                     require(state == null || state.length <= 1024)
-                    Request(client.id, redirect, challenge, state, scope, now() + 300_000)
+                    Request(client.id, redirect, challenge, origin, state, scope, now() + 300_000)
                 } catch (_: Exception) { null }
                 if (request == null) {
                     call.error("invalid_request")
@@ -279,11 +238,9 @@ internal class BearerOAuth(
                     }
                 }
             }
-        }
-        oauthRoute("/approve") {
-            get {
+            oauthGet("/approve") { call, origin ->
                 val ticket = call.request.queryParameters["ticket"].orEmpty()
-                val request = synchronized(lock) { prune(); pending[ticket] }
+                val request = synchronized(lock) { prune(); pending[ticket]?.takeIf { it.origin == origin } }
                 call.pageHeaders(request?.redirect)
                 if (request == null) call.respondText("Authorization request expired.", status = HttpStatusCode.BadRequest)
                 else call.respondText(
@@ -293,18 +250,19 @@ internal class BearerOAuth(
                     ContentType.Text.Html,
                 )
             }
-            post {
+            oauthPost("/approve") { call, origin ->
                 val form = try { call.form() } catch (_: Exception) { null }
                 val ticket = form?.getAll("ticket")?.singleOrNull()
                 val supplied = form?.getAll("token")?.singleOrNull()
-                val redirect = synchronized(lock) { prune(); pending[ticket]?.redirect }
+                val redirect = synchronized(lock) { prune(); pending[ticket]?.takeIf { it.origin == origin }?.redirect }
                 call.pageHeaders(redirect)
                 if (ticket == null || supplied == null || !equal(supplied, bearer)) {
                     call.respondText("Invalid bearer token.", status = HttpStatusCode.Forbidden)
                 } else {
                     val result = synchronized(lock) {
                         prune()
-                        if (codes.size >= MAX_PENDING) null else pending.remove(ticket)?.let {
+                        if (codes.size >= MAX_PENDING) null else pending[ticket]?.takeIf { it.origin == origin }?.let {
+                            pending.remove(ticket)
                             val code = opaque()
                             codes[code] = it.copy(expires = now() + 120_000)
                             code to it
@@ -319,11 +277,8 @@ internal class BearerOAuth(
                         call.response.header(HttpHeaders.Location, location)
                         call.respondText("", status = HttpStatusCode.SeeOther)
                     }
-                }
             }
-        }
-        oauthRoute("/token") {
-            post {
+            oauthPost("/token") { call, origin ->
                 val form = try { call.form() } catch (_: Exception) { null }
                 if (form == null) call.error("invalid_request")
                 else if (form.getAll("grant_type") != listOf("authorization_code")) call.error("unsupported_grant_type")
@@ -334,11 +289,11 @@ internal class BearerOAuth(
                         val redirect = form.unique("redirect_uri") ?: error("redirect")
                         val verifier = form.unique("code_verifier") ?: error("verifier")
                         require(client(id) != null && verifierPattern.matches(verifier))
-                        require(form.unique("resource") in listOf(null, resource))
+                        require(form.unique("resource") in listOf(null, resource(origin)))
                         val challenge = encode(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
                         synchronized(lock) {
                             prune()
-                            codes[code]?.takeIf { it.client == id && it.redirect == redirect && equal(it.challenge, challenge) }?.also { codes.remove(code) }
+                            codes[code]?.takeIf { it.origin == origin && it.client == id && it.redirect == redirect && equal(it.challenge, challenge) }?.also { codes.remove(code) }
                         }
                     } catch (_: Exception) { null }
                     if (grant == null) call.error("invalid_grant")
@@ -348,6 +303,7 @@ internal class BearerOAuth(
                         put("expires_in", TEN_YEARS)
                         put("scope", grant.scope)
                     })
+                }
                 }
             }
         }

@@ -1,3 +1,4 @@
+// Keep the JVM name for the existing Rust JNI entry point.
 package chad.tfdroid
 
 import java.util.concurrent.atomic.AtomicBoolean
