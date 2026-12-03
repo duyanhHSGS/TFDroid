@@ -4,5 +4,12 @@
         <force-lock />
         <watch-login />
         <wipe-data />
+        <reset-password />
+        <limit-password />
+        <expire-password />
+        <disable-camera />
+        <disable-keyguard-features />
+        <encrypted-storage />
+        <set-global-proxy />
     </uses-policies>
 </device-admin>
